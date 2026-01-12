@@ -272,9 +272,8 @@ DECLARE
     v_record_id UUID;
     v_record_id_candidate TEXT;
     v_row_data hstore;
-    v_session_setting TEXT;
+    v_session_user_id UUID;
     v_action_label TEXT;
-    v_extracted_user_id UUID;
     v_executed_by TEXT;
 BEGIN
     -- 1. SAFETY GUARD: never audit the audit_logs table itself
@@ -283,21 +282,7 @@ BEGIN
     END IF;
 
     -- 2. DETERMINE ACTOR (JWT subject → auth.users.id)
-    v_session_setting := current_setting('request.jwt.claim.sub', true);
-
-    -- Handle the case where v_session_setting is non-UUID
-    IF v_session_setting IS NOT NULL THEN
-        BEGIN
-            -- Try to convert to UUID
-            v_extracted_user_id := v_session_setting::uuid;
-        EXCEPTION WHEN invalid_text_representation THEN
-            -- If conversion fails, set to NULL
-            v_extracted_user_id := NULL;
-            RAISE NOTICE 'Invalid JWT claim for v_extracted_user_id: %', v_session_setting;
-        END;
-    ELSE
-        v_extracted_user_id := NULL;
-    END IF;
+    v_session_user_id := auth.uid();
 
     -- 3. NORMALIZE ROW DATA
     v_row_data := hstore(CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END);
@@ -409,19 +394,19 @@ BEGIN
     END IF;
 
     -- 6. RESOLVE EXECUTED_BY
-    IF v_extracted_user_id IS NOT NULL THEN
+    IF v_session_user_id IS NOT NULL THEN
         IF v_affected_profile_id IS NULL THEN
             -- No profile affected, treat as system or unknown
-            v_executed_by := util.build_actor_internal('system:unknown');
+            v_executed_by := 'system:unknown';
         ELSIF EXISTS (
             SELECT 1
             FROM core.profiles p
             WHERE p.id = v_affected_profile_id           -- core.profiles.id
-            AND p.user_id = v_extracted_user_id          -- auth.users.id
+            AND p.user_id = v_session_user_id          -- auth.users.id
         ) THEN
-            v_executed_by := util.build_actor_internal('user', v_extracted_user_id);
+            v_executed_by := util.build_actor_internal('user', v_session_user_id);
         ELSE
-            v_executed_by := util.build_actor_internal('admin', v_extracted_user_id);
+            v_executed_by := util.build_actor_internal('admin', v_session_user_id);
         END IF;
     ELSE
         v_executed_by := util.build_actor_internal('system');
