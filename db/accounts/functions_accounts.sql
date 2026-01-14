@@ -1001,7 +1001,7 @@ $$;
 CREATE OR REPLACE FUNCTION public.create_account(
     p_profile_id UUID,
     p_account_name TEXT,
-    p_type finance.account_type,
+    p_type TEXT,
     p_currency TEXT,
     p_details JSONB
 )
@@ -1013,13 +1013,14 @@ VOLATILE
 AS $$
 DECLARE
     v_user_id UUID := auth.uid();
+    v_profile_id UUID;
     v_account_id UUID;
 BEGIN
     -- Input validation
     IF p_profile_id IS NULL THEN
         RETURN jsonb_build_object(
             'success', false,
-            'code', 'MISSING_USER_ID',
+            'code', 'MISSING_PROFILE_ID',
             'message', 'User ID is required',
             'data', NULL
         );
@@ -1030,6 +1031,15 @@ BEGIN
             'success', false,
             'code', 'MISSING_ACCOUNT_NAME',
             'message', 'Account name is required',
+            'data', NULL
+        );
+    END IF;
+
+    IF p_type IS NULL OR trim(p_type) = '' THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'MISSING_ACCOUNT_TYPE',
+            'message', 'Currency is required',
             'data', NULL
         );
     END IF;
@@ -1052,11 +1062,24 @@ BEGIN
         );
     END IF;
 
-    IF v_user_id IS DISTINCT FROM p_profile_id THEN
+    -- Get current active profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    IF v_profile_id IS DISTINCT FROM p_profile_id THEN
         RETURN jsonb_build_object(
             'success', false,
             'code', 'NOT_AUTHORIZED',
-            'message', 'Cannot create accounts for another user',
+            'message', 'You are not authorized to create accounts for this profile',
+            'data', NULL
+        );
+    END IF;
+
+    -- Validate account type
+    IF NOT util.is_valid_enum_internal('finance', 'account_type', p_type) THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'INVALID_ACCOUNT_TYPE',
+            'message', 'Invalid account type specified',
             'data', NULL
         );
     END IF;
@@ -1065,7 +1088,7 @@ BEGIN
     v_account_id := finance.create_account_internal(
         p_profile_id,
         p_account_name,
-        p_type,
+        p_type::finance.account_type,
         p_currency,
         p_details
     );
@@ -2164,7 +2187,7 @@ $$;
 -- ================================
 -- Grant Permissions
 -- ================================
-GRANT EXECUTE ON FUNCTION public.create_account(UUID, text, finance.account_type, text, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.create_account(UUID, text, text, text, JSONB) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.update_account(UUID, JSONB) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.soft_delete_account(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_soft_delete_account(UUID) TO authenticated;
