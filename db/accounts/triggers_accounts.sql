@@ -168,20 +168,40 @@ BEGIN
             END IF;
 
         WHEN 'credit_card_accounts' THEN
-            -- Notice if negative current balance
+            -- Notice if negative current balance (credit balance)
             IF NEW.current_balance IS NOT NULL AND NEW.current_balance < 0 THEN
                 RAISE NOTICE 'Your credit card balance is negative. Please review your payments.';
             END IF;
 
+            -- Error if credit limit not set or invalid
+            IF NEW.credit_limit IS NULL OR NEW.credit_limit <= 0 THEN
+                RAISE EXCEPTION 'Credit limit must be set and greater than 0.'
+                    USING ERRCODE = '22023';
+            END IF;
             -- Error if exceeding credit limit
-            IF NEW.credit_limit IS NOT NULL AND NEW.current_balance > NEW.credit_limit THEN
+            IF NEW.current_balance > NEW.credit_limit THEN
                 RAISE EXCEPTION 'Your credit card balance exceeds the allowed limit.'
                     USING ERRCODE = '22023';
             END IF;
 
         WHEN 'loan_accounts' THEN
+            IF NEW.principal_amount IS NULL OR NEW.principal_amount <= 0 THEN
+                RAISE EXCEPTION 'Loan principal must be greater than 0.'
+                    USING ERRCODE = '22023';
+            END IF;
+
             IF NEW.outstanding_amount IS NULL OR NEW.outstanding_amount < 0 THEN
-                RAISE EXCEPTION 'Loan balance cannot be negative or empty.'
+                RAISE EXCEPTION 'Loan outstanding amount cannot be negative or empty.'
+                    USING ERRCODE = '22023';
+            END IF;
+
+            IF NEW.outstanding_amount > NEW.principal_amount THEN
+                RAISE EXCEPTION 'Loan outstanding amount cannot exceed principal.'
+                    USING ERRCODE = '22023';
+            END IF;
+
+            IF NEW.term_months IS NULL OR NEW.term_months <= 0 THEN
+                RAISE EXCEPTION 'Loan term (months) must be greater than 0.'
                     USING ERRCODE = '22023';
             END IF;
 
@@ -192,8 +212,18 @@ BEGIN
             END IF;
 
         WHEN 'receivable_accounts' THEN
+            IF NEW.principal_amount IS NULL OR NEW.principal_amount <= 0 THEN
+                RAISE EXCEPTION 'Receivable principal must be greater than 0.'
+                    USING ERRCODE = '22023';
+            END IF;
+
             IF NEW.amount_due IS NULL OR NEW.amount_due < 0 THEN
-                RAISE EXCEPTION 'Receivable amount cannot be negative or empty.'
+                RAISE EXCEPTION 'Receivable amount due cannot be negative or empty.'
+                    USING ERRCODE = '22023';
+            END IF;
+
+            IF NEW.amount_due > NEW.principal_amount THEN
+                RAISE EXCEPTION 'Receivable amount due cannot exceed principal.'
                     USING ERRCODE = '22023';
             END IF;
 

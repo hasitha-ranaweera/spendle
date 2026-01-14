@@ -158,9 +158,8 @@ CREATE TABLE finance.credit_card_accounts (
   updated_at timestamptz DEFAULT now() NOT NULL,
   deleted_at timestamptz NULL DEFAULT NULL,
 
-  CONSTRAINT chk_credit_limit CHECK (
-    current_balance <= credit_limit
-  )
+  CONSTRAINT chk_credit_card_credit_limit_nonnegative CHECK (credit_limit > 0),
+  CONSTRAINT chk_credit_limit CHECK (current_balance <= credit_limit)
 );
 
 -- Loan Accounts
@@ -181,7 +180,10 @@ CREATE TABLE finance.loan_accounts (
   updated_at timestamptz DEFAULT now() NOT NULL,
   deleted_at timestamptz NULL DEFAULT NULL,
   
-  CONSTRAINT chk_loan_outstanding_nonnegative CHECK (outstanding_amount >= 0)
+  CONSTRAINT chk_loan_term_months_nonnegative CHECK (term_months > 0),
+  CONSTRAINT chk_loan_principal_nonnegative CHECK (principal_amount > 0),
+  CONSTRAINT chk_loan_outstanding_nonnegative CHECK (outstanding_amount >= 0),
+  CONSTRAINT chk_loan_outstanding_not_exceed_principal CHECK (outstanding_amount <= principal_amount)
 );
 
 -- Investment Accounts
@@ -244,7 +246,9 @@ CREATE TABLE finance.receivable_accounts (
   updated_at timestamptz DEFAULT now() NOT NULL,
   deleted_at timestamptz NULL DEFAULT NULL,
   
-  CONSTRAINT chk_receivable_amount_nonnegative CHECK (amount_due >= 0)
+  CONSTRAINT chk_receivable_principal_nonnegative CHECK (principal_amount > 0),
+  CONSTRAINT chk_receivable_amount_due_nonnegative CHECK (amount_due >= 0),
+  CONSTRAINT chk_receivable_amount_due_not_exceed_principal CHECK (amount_due <= principal_amount)
 );
 
 -- =========================================
