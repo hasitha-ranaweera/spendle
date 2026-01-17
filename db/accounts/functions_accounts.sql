@@ -344,17 +344,6 @@ BEGIN
                 COALESCE(p_details->>'notes', 'Default investment account')
             );
 
-        WHEN 'crypto' THEN
-            INSERT INTO finance.crypto_accounts(account_id, crypto_wallet_address, exchange_name, balance, status, notes)
-            VALUES (
-                v_account_id,
-                COALESCE(p_details->>'crypto_wallet_address', 'pending'),
-                COALESCE(p_details->>'exchange_name', 'Unknown'),
-                v_balance,
-                COALESCE(p_details->>'status', 'active'),
-                COALESCE(p_details->>'notes', 'Default crypto account')
-            );
-
         WHEN 'wallet' THEN
             INSERT INTO finance.wallet_accounts(account_id, wallet_name, provider, balance, status, notes)
             VALUES (
@@ -584,16 +573,6 @@ BEGIN
                 institution_name = COALESCE(p_update_data->>'institution_name', institution_name),
                 account_no = COALESCE(p_update_data->>'account_no', account_no),
                 portfolio_value = COALESCE(v_portfolio_value, portfolio_value),
-                status = COALESCE(p_update_data->>'status', status),
-                notes = COALESCE(p_update_data->>'notes', notes)
-            WHERE account_id = p_account_id AND deleted_at IS NULL;
-
-        WHEN 'crypto' THEN
-            UPDATE finance.crypto_accounts
-            SET
-                crypto_wallet_address = COALESCE(p_update_data->>'crypto_wallet_address', crypto_wallet_address),
-                exchange_name = COALESCE(p_update_data->>'exchange_name', exchange_name),
-                balance = COALESCE(v_balance, balance),
                 status = COALESCE(p_update_data->>'status', status),
                 notes = COALESCE(p_update_data->>'notes', notes)
             WHERE account_id = p_account_id AND deleted_at IS NULL;
@@ -949,7 +928,6 @@ BEGIN
         WHEN 'credit_card' THEN DELETE FROM finance.credit_card_accounts WHERE account_id = p_account_id;
         WHEN 'loan'       THEN DELETE FROM finance.loan_accounts        WHERE account_id = p_account_id;
         WHEN 'investment' THEN DELETE FROM finance.investment_accounts  WHERE account_id = p_account_id;
-        WHEN 'crypto'     THEN DELETE FROM finance.crypto_accounts      WHERE account_id = p_account_id;
         WHEN 'wallet'     THEN DELETE FROM finance.wallet_accounts      WHERE account_id = p_account_id;
         WHEN 'receivable' THEN DELETE FROM finance.receivable_accounts  WHERE account_id = p_account_id;
         ELSE
@@ -1605,7 +1583,6 @@ BEGIN
     LEFT JOIN finance.credit_card_accounts cca ON a.id = cca.account_id AND cca.deleted_at IS NULL
     LEFT JOIN finance.loan_accounts la ON a.id = la.account_id AND la.deleted_at IS NULL
     LEFT JOIN finance.investment_accounts ia ON a.id = ia.account_id AND ia.deleted_at IS NULL
-    LEFT JOIN finance.crypto_accounts cra ON a.id = cra.account_id AND cra.deleted_at IS NULL
     LEFT JOIN finance.wallet_accounts wa ON a.id = wa.account_id AND wa.deleted_at IS NULL
     LEFT JOIN finance.receivable_accounts ra ON a.id = ra.account_id AND ra.deleted_at IS NULL
     WHERE a.deleted_at IS NULL
@@ -1742,12 +1719,6 @@ BEGIN
             FROM finance.investment_accounts ia
             WHERE ia.account_id = p_account_id AND ia.deleted_at IS NULL;
 
-        WHEN 'crypto' THEN
-            SELECT to_jsonb(cra) - 'account_id'
-            INTO v_details
-            FROM finance.crypto_accounts cra
-            WHERE cra.account_id = p_account_id AND cra.deleted_at IS NULL;
-
         WHEN 'wallet' THEN
             SELECT to_jsonb(wa) - 'account_id'
             INTO v_details
@@ -1877,17 +1848,6 @@ BEGIN
         LEFT JOIN finance.investment_accounts ia 
           ON a_base.id = ia.account_id AND ia.deleted_at IS NULL
         WHERE a_base.type = 'investment'
-          AND a_base.deleted_at IS NULL
-          AND a_base.profile_id = v_profile_id;
-
-    -- Crypto accounts
-    ELSIF p_account_type = 'crypto' THEN
-        SELECT jsonb_agg(to_jsonb(a_base) || COALESCE(to_jsonb(cra) - 'account_id', '{}'::jsonb))
-        INTO v_result
-        FROM finance.accounts a_base
-        LEFT JOIN finance.crypto_accounts cra 
-          ON a_base.id = cra.account_id AND cra.deleted_at IS NULL
-        WHERE a_base.type = 'crypto'
           AND a_base.deleted_at IS NULL
           AND a_base.profile_id = v_profile_id;
 

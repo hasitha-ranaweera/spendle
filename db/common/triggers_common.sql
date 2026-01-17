@@ -193,7 +193,6 @@ DECLARE
         ['finance','credit_card_accounts'], 
         ['finance','loan_accounts'], 
         ['finance','investment_accounts'], 
-        ['finance','crypto_accounts'], 
         ['finance','wallet_accounts'], 
         ['finance','receivable_accounts'],
         ['finance','transactions_income'], 

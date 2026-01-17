@@ -25,18 +25,19 @@ CREATE SCHEMA IF NOT EXISTS core;
 -- =========================================
 -- Enum Types
 -- =========================================
+-- Account Types
 CREATE TYPE finance.account_type AS ENUM (
   'cash','bank','credit_card','loan','investment','crypto','wallet','receivable'
 );
-
+-- Transaction Types
 CREATE TYPE finance.transaction_type AS ENUM (
   'income','expense','investment','borrow','lend','transfer','adjustment'
 );
-
+-- Payment Methods
 CREATE TYPE finance.payment_method AS ENUM ('cash','bank','card','crypto','wallet','other');
-
+-- Risk Levels
 CREATE TYPE finance.risk_level AS ENUM ('low','medium','high');
-
+-- Transfer Methods
 CREATE TYPE finance.transfer_method AS ENUM (
     'cash',               -- Cash to Cash
     'deposit',            -- Cash to Bank
@@ -57,12 +58,11 @@ CREATE TYPE finance.transfer_method AS ENUM (
     'receivable',        -- Receivable to Receivable
     'other'              -- Default / Unspecified transfer method
 );
-
+-- Counterparty Types
 CREATE TYPE finance.counterparty_type AS ENUM ('person','merchant','company','bank','government','organization','other');
-
 -- Recurrence frequency for the recurring engine
 CREATE TYPE finance.recurrence_frequency AS ENUM ('daily','weekly','monthly','yearly');
-
+-- audit job status
 CREATE TYPE audit.job_status AS ENUM ('completed', 'failed', 'partial');
 
 -- =========================================
@@ -200,21 +200,6 @@ CREATE TABLE finance.investment_accounts (
   deleted_at timestamptz NULL DEFAULT NULL,
   
   CONSTRAINT chk_investment_portfolio_nonnegative CHECK (portfolio_value >= 0)
-);
-
--- Crypto Accounts
-CREATE TABLE finance.crypto_accounts (
-  account_id UUID PRIMARY KEY REFERENCES finance.accounts(id),
-  crypto_wallet_address VARCHAR(100),
-  exchange_name VARCHAR(100) NOT NULL,
-  balance DECIMAL(36,18) DEFAULT 0 NOT NULL,
-  status VARCHAR(20) DEFAULT 'active' NOT NULL,
-  notes TEXT,
-  created_at timestamptz DEFAULT now() NOT NULL,
-  updated_at timestamptz DEFAULT now() NOT NULL,
-  deleted_at timestamptz NULL DEFAULT NULL,
-  
-  CONSTRAINT chk_crypto_balance_nonnegative CHECK (balance >= 0)
 );
 
 -- Wallet Accounts
@@ -401,6 +386,7 @@ CREATE TABLE finance.transactions_transfer (
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   deleted_at timestamptz NULL DEFAULT NULL,
+
   CONSTRAINT chk_transfer_accounts_distinct CHECK (from_account <> to_account)
 );
 
@@ -500,9 +486,7 @@ CREATE TABLE IF NOT EXISTS audit.audit_table_registry (
   enabled BOOLEAN NOT NULL DEFAULT TRUE,
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
-  deleted_at timestamptz NULL DEFAULT NULL,
-
-  CONSTRAINT uq_table_schema_name UNIQUE (table_schema, table_name)
+  deleted_at timestamptz NULL DEFAULT NULL
 );
 
 -- =========================================
@@ -517,8 +501,6 @@ CREATE TABLE IF NOT EXISTS api.api_rate_limits (
   created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   deleted_at timestamptz NULL DEFAULT NULL,
-
-  CONSTRAINT api_rate_limits_user_endpoint_unique UNIQUE (profile_id, endpoint)
 );
 
 -- Auto-populate audit_table_registry with existing tables
@@ -530,7 +512,6 @@ INSERT INTO audit.audit_table_registry (table_schema, table_name) VALUES
   ('finance','credit_card_accounts'),
   ('finance','loan_accounts'),
   ('finance','investment_accounts'),
-  ('finance','crypto_accounts'),
   ('finance','wallet_accounts'),
   ('finance','receivable_accounts'),
   ('finance','counterparties'),

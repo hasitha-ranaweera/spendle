@@ -36,6 +36,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS transactions_recurring_template_active_unique
 ON finance.transactions_recurring (transaction_template_id)
 WHERE deleted_at IS NULL;
 
+-- Active audit table registry entries
+CREATE UNIQUE INDEX IF NOT EXISTS audit_table_registry_schema_name_active_unique
+ON audit.audit_table_registry (table_schema, table_name)
+WHERE deleted_at IS NULL;
+
+-- Active API rate limits per user + endpoint
+CREATE UNIQUE INDEX IF NOT EXISTS api_rate_limits_user_endpoint_active_unique
+ON api.api_rate_limits (profile_id, endpoint)
+WHERE deleted_at IS NULL;
+
+-- Active investment accounts per account_no
+CREATE UNIQUE INDEX IF NOT EXISTS investment_accounts_account_no_active_unique
+ON finance.investment_accounts (account_no)
+WHERE deleted_at IS NULL;
+
 -- ===============================================================================
 -- 2. Foreign key / per-user indexes (for RLS and joins)
 -- ===============================================================================

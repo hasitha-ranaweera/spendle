@@ -161,12 +161,6 @@ BEGIN
                     USING ERRCODE = '22023';
             END IF;
 
-        WHEN 'crypto_accounts' THEN
-            IF NEW.balance IS NULL OR NEW.balance < 0 THEN
-                RAISE EXCEPTION 'Crypto account balance cannot be negative or empty.'
-                    USING ERRCODE = '22023';
-            END IF;
-
         WHEN 'credit_card_accounts' THEN
             -- Notice if negative current balance (credit balance)
             IF NEW.current_balance IS NOT NULL AND NEW.current_balance < 0 THEN
@@ -253,12 +247,6 @@ EXECUTE FUNCTION finance.validate_account_balance();
 -- Wallet
 CREATE TRIGGER trg_0100_validate_wallet_balance
 BEFORE INSERT OR UPDATE ON finance.wallet_accounts
-FOR EACH ROW
-EXECUTE FUNCTION finance.validate_account_balance();
-
--- Crypto
-CREATE TRIGGER trg_0100_validate_crypto_balance
-BEFORE INSERT OR UPDATE ON finance.crypto_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.validate_account_balance();
 
@@ -472,11 +460,6 @@ BEGIN
                     v_balance_changed := TRUE;
                 END IF;
 
-            WHEN 'crypto_accounts' THEN
-                IF OLD.balance IS DISTINCT FROM NEW.balance THEN
-                    v_balance_changed := TRUE;
-                END IF;
-
             WHEN 'credit_card_accounts' THEN
                 IF OLD.current_balance IS DISTINCT FROM NEW.current_balance
                    OR OLD.credit_limit IS DISTINCT FROM NEW.credit_limit
@@ -564,12 +547,6 @@ EXECUTE FUNCTION finance.prevent_balance_change_if_transactions();
 -- Wallet
 CREATE TRIGGER trg_0102_prevent_wallet_balance_change
 BEFORE UPDATE OR DELETE ON finance.wallet_accounts
-FOR EACH ROW
-EXECUTE FUNCTION finance.prevent_balance_change_if_transactions();
-
--- Crypto
-CREATE TRIGGER trg_0102_prevent_crypto_balance_change
-BEFORE UPDATE OR DELETE ON finance.crypto_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_balance_change_if_transactions();
 
@@ -672,12 +649,6 @@ EXECUTE FUNCTION finance.prevent_specialized_soft_delete();
 -- Investment
 CREATE TRIGGER trg_0103_prevent_investment_soft_delete
 BEFORE UPDATE ON finance.investment_accounts
-FOR EACH ROW
-EXECUTE FUNCTION finance.prevent_specialized_soft_delete();
-
--- Crypto
-CREATE TRIGGER trg_0103_prevent_crypto_soft_delete
-BEFORE UPDATE ON finance.crypto_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_specialized_soft_delete();
 
@@ -881,11 +852,6 @@ BEGIN
 
             WHEN 'investment' THEN
                 UPDATE finance.investment_accounts
-                SET deleted_at = NEW.deleted_at, updated_at = NOW()
-                WHERE account_id = OLD.id AND deleted_at IS NULL;
-
-            WHEN 'crypto' THEN
-                UPDATE finance.crypto_accounts
                 SET deleted_at = NEW.deleted_at, updated_at = NOW()
                 WHERE account_id = OLD.id AND deleted_at IS NULL;
 

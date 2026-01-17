@@ -940,7 +940,7 @@ BEGIN
         'finance.accounts', 'finance.transactions', 'finance.expense_categories', 'finance.expense_subcategories',
         'finance.income_sources', 'finance.counterparties', 'finance.transactions_recurring',
         'finance.cash_accounts', 'finance.bank_accounts', 'finance.credit_card_accounts', 'finance.loan_accounts',
-        'finance.investment_accounts', 'finance.crypto_accounts', 'finance.wallet_accounts', 'finance.receivable_accounts',
+        'finance.investment_accounts', 'finance.wallet_accounts', 'finance.receivable_accounts',
         'finance.transactions_income', 'finance.transactions_expense', 'finance.transactions_investment',
         'finance.transactions_borrow', 'finance.transactions_lend', 'finance.transactions_transfer', 'finance.transactions_adjustment',
         'finance.exchange_rates'
@@ -996,7 +996,6 @@ BEGIN
             WHEN 'credit_card' THEN DELETE FROM finance.credit_card_accounts WHERE account_id = p_record_id;
             WHEN 'loan'        THEN DELETE FROM finance.loan_accounts        WHERE account_id = p_record_id;
             WHEN 'investment'  THEN DELETE FROM finance.investment_accounts  WHERE account_id = p_record_id;
-            WHEN 'crypto'      THEN DELETE FROM finance.crypto_accounts      WHERE account_id = p_record_id;
             WHEN 'wallet'      THEN DELETE FROM finance.wallet_accounts      WHERE account_id = p_record_id;
             WHEN 'receivable'  THEN DELETE FROM finance.receivable_accounts  WHERE account_id = p_record_id;
         END CASE;

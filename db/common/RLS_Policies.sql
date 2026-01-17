@@ -79,7 +79,7 @@ DO $$
 DECLARE
     specialized_accounts TEXT[] := ARRAY[
         'cash_accounts', 'bank_accounts', 'credit_card_accounts', 'loan_accounts',
-        'investment_accounts', 'crypto_accounts', 'wallet_accounts', 'receivable_accounts'
+        'investment_accounts', 'wallet_accounts', 'receivable_accounts'
     ];
     tbl TEXT;
 BEGIN

@@ -51,9 +51,8 @@ DECLARE
         -- Accounts and specialized accounts
         'finance.cash_accounts', 'finance.bank_accounts',
         'finance.credit_card_accounts', 'finance.loan_accounts',
-        'finance.investment_accounts', 'finance.crypto_accounts',
-        'finance.wallet_accounts', 'finance.receivable_accounts',
-        'finance.accounts', 
+        'finance.investment_accounts', 'finance.wallet_accounts',
+        'finance.receivable_accounts', 'finance.accounts', 
         -- Categories and sources
         'finance.expense_subcategories', 'finance.expense_categories',
         'finance.income_sources', 'finance.counterparties',
