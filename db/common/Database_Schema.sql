@@ -9,6 +9,13 @@
 -- =========================================
 
 -- =========================================
+-- Create extensions
+-- =========================================
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS pg_cron;
+CREATE EXTENSION IF NOT EXISTS hstore;
+
+-- =========================================
 -- Create Schemas
 -- =========================================
 -- Create finance schema for all financial tables and types
@@ -35,8 +42,6 @@ CREATE TYPE finance.transaction_type AS ENUM (
 );
 -- Payment Methods
 CREATE TYPE finance.payment_method AS ENUM ('cash','bank','card','crypto','wallet','other');
--- Risk Levels
-CREATE TYPE finance.risk_level AS ENUM ('low','medium','high');
 -- Transfer Methods
 CREATE TYPE finance.transfer_method AS ENUM (
     'cash',               -- Cash to Cash
@@ -108,9 +113,59 @@ CREATE TABLE finance.counterparties (
 );
 
 -- =========================================
+-- Expense Categories
+-- =========================================
+CREATE TABLE finance.expense_categories (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  profile_id UUID NOT NULL REFERENCES core.profiles(id),
+  name VARCHAR(100) NOT NULL,
+  deleted_at timestamptz NULL DEFAULT NULL,
+  created_at timestamptz DEFAULT now() NOT NULL,
+  updated_at timestamptz DEFAULT now() NOT NULL
+);
+
+-- =========================================
+-- Expense Subcategories
+-- =========================================
+CREATE TABLE finance.expense_subcategories (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  category_id UUID NOT NULL REFERENCES finance.expense_categories(id),
+  name VARCHAR(100) NOT NULL,
+  deleted_at timestamptz NULL DEFAULT NULL,
+  created_at timestamptz DEFAULT now() NOT NULL,
+  updated_at timestamptz DEFAULT now() NOT NULL
+);
+
+-- =========================================
+-- Income Sources
+-- =========================================
+CREATE TABLE finance.income_sources (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  profile_id UUID NOT NULL REFERENCES core.profiles(id),
+  name VARCHAR(100) NOT NULL,
+  deleted_at timestamptz NULL DEFAULT NULL,
+  created_at timestamptz DEFAULT now() NOT NULL,
+  updated_at timestamptz DEFAULT now() NOT NULL
+);
+
+-- =========================================
+-- Exchange Rates
+-- =========================================
+CREATE TABLE finance.exchange_rates (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  profile_id UUID NOT NULL REFERENCES core.profiles(id),
+  from_currency VARCHAR(10) NOT NULL,
+  to_currency VARCHAR(10) NOT NULL,
+  rate NUMERIC NOT NULL CHECK (rate > 0),
+  source TEXT DEFAULT NULL,
+  created_at timestamptz DEFAULT now() NOT NULL,
+  updated_at timestamptz DEFAULT now() NOT NULL,
+  deleted_at timestamptz NULL DEFAULT NULL
+);
+
+-- =========================================
 -- Specialized Accounts
 -- =========================================
-
 -- Cash Accounts
 CREATE TABLE finance.cash_accounts (
   account_id UUID PRIMARY KEY REFERENCES finance.accounts(id),
@@ -237,39 +292,6 @@ CREATE TABLE finance.receivable_accounts (
 );
 
 -- =========================================
--- Expense Categories and Subcategories
--- =========================================
-CREATE TABLE finance.expense_categories (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  profile_id UUID NOT NULL REFERENCES core.profiles(id),
-  name VARCHAR(100) NOT NULL,
-  deleted_at timestamptz NULL DEFAULT NULL,
-  created_at timestamptz DEFAULT now() NOT NULL,
-  updated_at timestamptz DEFAULT now() NOT NULL
-);
-
-CREATE TABLE finance.expense_subcategories (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  category_id UUID NOT NULL REFERENCES finance.expense_categories(id),
-  name VARCHAR(100) NOT NULL,
-  deleted_at timestamptz NULL DEFAULT NULL,
-  created_at timestamptz DEFAULT now() NOT NULL,
-  updated_at timestamptz DEFAULT now() NOT NULL
-);
-
--- =========================================
--- Income Sources
--- =========================================
-CREATE TABLE finance.income_sources (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  profile_id UUID NOT NULL REFERENCES core.profiles(id),
-  name VARCHAR(100) NOT NULL,
-  deleted_at timestamptz NULL DEFAULT NULL,
-  created_at timestamptz DEFAULT now() NOT NULL,
-  updated_at timestamptz DEFAULT now() NOT NULL
-);
-
--- =========================================
 -- Transactions
 -- =========================================
 -- Base Transactions Table
@@ -309,7 +331,6 @@ CREATE TABLE finance.transactions (
 -- =========================================
 -- Transaction Types Details
 -- =========================================
-
 -- Income Transactions
 CREATE TABLE finance.transactions_income (
   transaction_id UUID PRIMARY KEY REFERENCES finance.transactions(id),
@@ -351,11 +372,8 @@ CREATE TABLE finance.transactions_investment (
 -- Borrow Transactions
 CREATE TABLE finance.transactions_borrow (
   transaction_id UUID PRIMARY KEY REFERENCES finance.transactions(id),
-  -- The loan liability account (what you owe)
-  loan_account_id UUID NOT NULL REFERENCES finance.accounts(id),
-  -- Where the borrowed funds are deposited (cash, bank, wallet)
-  disbursement_account_id UUID NOT NULL REFERENCES finance.accounts(id),
-
+  loan_account_id UUID NOT NULL REFERENCES finance.accounts(id),   -- The loan liability account (what you owe)
+  disbursement_account_id UUID NOT NULL REFERENCES finance.accounts(id),   -- Where the borrowed funds are deposited (cash, bank, wallet)
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   deleted_at timestamptz NULL DEFAULT NULL
@@ -364,14 +382,11 @@ CREATE TABLE finance.transactions_borrow (
 -- Lend Transactions
 CREATE TABLE finance.transactions_lend (
   transaction_id UUID PRIMARY KEY REFERENCES finance.transactions(id),
-  -- The account you use to lend out money (cash, bank, wallet)
-  funding_account_id UUID NOT NULL REFERENCES finance.accounts(id),
-  -- The receivable account representing what’s owed to you
-  receivable_account_id UUID NOT NULL REFERENCES finance.accounts(id),
+  funding_account_id UUID NOT NULL REFERENCES finance.accounts(id),   -- The account you use to lend out money (cash, bank, wallet)
+  receivable_account_id UUID NOT NULL REFERENCES finance.accounts(id), -- The receivable account representing what’s owed to you
   interest_rate DECIMAL(5,2) DEFAULT 0 NOT NULL,
   due_date DATE,
   collateral TEXT,
-
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   deleted_at timestamptz NULL DEFAULT NULL
@@ -399,23 +414,9 @@ CREATE TABLE finance.transactions_adjustment (
   deleted_at timestamptz NULL DEFAULT NULL
 );
 
--- 1. Exchange Rates
-CREATE TABLE finance.exchange_rates (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  profile_id UUID NOT NULL REFERENCES core.profiles(id),
-  from_currency VARCHAR(10) NOT NULL,
-  to_currency VARCHAR(10) NOT NULL,
-  rate NUMERIC NOT NULL CHECK (rate > 0),
-  source TEXT DEFAULT NULL,
-  created_at timestamptz DEFAULT now() NOT NULL,
-  updated_at timestamptz DEFAULT now() NOT NULL,
-  deleted_at timestamptz NULL DEFAULT NULL
-);
-
 -- ============================================
 -- Recurring Transactions Schema
 -- ============================================
-
 -- Table to store recurrence definitions
 CREATE TABLE finance.transactions_recurring (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -435,6 +436,20 @@ CREATE TABLE finance.transactions_recurring (
     updated_by ~ '^(user|admin):[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
     OR updated_by ~ '^system:[a-z_]+$'
   )
+);
+
+-- =========================================
+-- API Rate Limits
+-- =========================================
+CREATE TABLE IF NOT EXISTS api.api_rate_limits (
+  id BIGSERIAL PRIMARY KEY,
+  profile_id UUID NOT NULL REFERENCES core.profiles(id),
+  endpoint VARCHAR(100) NOT NULL,
+  request_count INTEGER DEFAULT 1 NOT NULL,
+  last_request_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+  updated_at timestamptz DEFAULT now() NOT NULL,
+  deleted_at timestamptz NULL DEFAULT NULL
 );
 
 -- =========================================
@@ -489,20 +504,6 @@ CREATE TABLE IF NOT EXISTS audit.audit_table_registry (
   deleted_at timestamptz NULL DEFAULT NULL
 );
 
--- =========================================
--- API Rate Limits
--- =========================================
-CREATE TABLE IF NOT EXISTS api.api_rate_limits (
-  id BIGSERIAL PRIMARY KEY,
-  profile_id UUID NOT NULL REFERENCES core.profiles(id),
-  endpoint VARCHAR(100) NOT NULL,
-  request_count INTEGER DEFAULT 1 NOT NULL,
-  last_request_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-  created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-  updated_at timestamptz DEFAULT now() NOT NULL,
-  deleted_at timestamptz NULL DEFAULT NULL,
-);
-
 -- Auto-populate audit_table_registry with existing tables
 INSERT INTO audit.audit_table_registry (table_schema, table_name) VALUES
   ('core','profiles'),
@@ -530,10 +531,3 @@ INSERT INTO audit.audit_table_registry (table_schema, table_name) VALUES
   ('finance','transactions_recurring'),
   ('api','api_rate_limits')
 ON CONFLICT DO NOTHING;
-
--- =========================================
--- Create extensions
--- =========================================
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
-CREATE EXTENSION IF NOT EXISTS pg_cron;
-CREATE EXTENSION IF NOT EXISTS hstore;
