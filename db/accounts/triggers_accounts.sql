@@ -72,7 +72,8 @@ BEGIN
                   FROM finance.transactions_investment ti
                   WHERE ti.transaction_id = t.id
                     AND (ti.funding_account_id = p_account_id
-                         OR ti.investment_account_id = p_account_id)
+                         OR ti.investment_account_id = p_account_id
+                         OR ti.receivable_account_id = p_account_id)
                     AND ti.deleted_at IS NULL
               )
               OR EXISTS (
@@ -112,10 +113,72 @@ END;
 $$;
 
 -- =========================================
--- 02. Function: validate_account_balance
+-- 02. Function: set_investment_portfolio_value
 -- =========================================
 -- Purpose:
---   Monitors account balances for negative values in cash, bank, wallet, and crypto accounts.
+--   Automatically maintains the `portfolio_value_updated_at` timestamp
+--   for investment accounts whenever the portfolio value is initialized
+--   or modified.
+--
+-- Behavior:
+--   - BEFORE INSERT:
+--       * Sets `portfolio_value_updated_at` to the current timestamp.
+--   - BEFORE UPDATE:
+--       * Updates `portfolio_value_updated_at` only if `portfolio_value`
+--         has changed compared to the previous value.
+--       * Leaves the timestamp unchanged for metadata-only updates.
+--
+-- Parameters:
+--   NEW (trigger record) - The new investment account row being inserted or updated.
+--   OLD (trigger record) - The existing row prior to update (UPDATE operations only).
+--
+-- Returns:
+--   NEW - The row with an updated `portfolio_value_updated_at` when applicable.
+--
+-- Notes:
+--   - Uses SECURITY DEFINER to ensure consistent execution regardless of RLS.
+--   - Uses `IS DISTINCT FROM` for NULL-safe comparison, future-proofing the logic.
+--   - Implemented as a BEFORE trigger to allow safe mutation of NEW values.
+--   - Designed to be purely metadata-focused and independent of balance validation
+--     or transaction-prevention logic.
+-- =========================================
+CREATE OR REPLACE FUNCTION finance.set_investment_portfolio_value()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, finance
+VOLATILE
+AS $$
+BEGIN
+    -- On INSERT, always initialize portfolio_value_updated_at
+    IF TG_OP = 'INSERT' THEN
+        NEW.portfolio_value_updated_at := now();
+        RETURN NEW;
+    END IF;
+
+    -- On UPDATE, update timestamp only if portfolio_value changed
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.portfolio_value IS DISTINCT FROM OLD.portfolio_value THEN
+            NEW.portfolio_value_updated_at := now();
+        END IF;
+
+        RETURN NEW;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_0100_set_investment_portfolio_value
+BEFORE INSERT OR UPDATE ON finance.investment_accounts
+FOR EACH ROW
+EXECUTE FUNCTION finance.set_investment_portfolio_value();
+
+-- =========================================
+-- 03. Function: validate_account_balance
+-- =========================================
+-- Purpose:
+--   Monitors account balances for negative values in cash, bank, and wallet accounts.
 --   Issues a WARNING or EXCEPTION if a negative balance is detected.
 --
 -- Behavior:
@@ -233,49 +296,49 @@ $$;
 -- Create triggers on each specialized account table (fully schema-qualified)
 
 -- Cash
-CREATE TRIGGER trg_0100_validate_cash_balance
+CREATE TRIGGER trg_0101_validate_cash_balance
 BEFORE INSERT OR UPDATE ON finance.cash_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.validate_account_balance();
 
 -- Bank
-CREATE TRIGGER trg_0100_validate_bank_balance
+CREATE TRIGGER trg_0101_validate_bank_balance
 BEFORE INSERT OR UPDATE ON finance.bank_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.validate_account_balance();
 
 -- Wallet
-CREATE TRIGGER trg_0100_validate_wallet_balance
+CREATE TRIGGER trg_0101_validate_wallet_balance
 BEFORE INSERT OR UPDATE ON finance.wallet_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.validate_account_balance();
 
 -- Credit Card
-CREATE TRIGGER trg_0100_validate_credit_card_balance
+CREATE TRIGGER trg_0101_validate_credit_card_balance
 BEFORE INSERT OR UPDATE ON finance.credit_card_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.validate_account_balance();
 
 -- Loan
-CREATE TRIGGER trg_0100_validate_loan_balance
+CREATE TRIGGER trg_0101_validate_loan_balance
 BEFORE INSERT OR UPDATE ON finance.loan_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.validate_account_balance();
 
 -- Investment
-CREATE TRIGGER trg_0100_validate_investment_balance
+CREATE TRIGGER trg_0101_validate_investment_balance
 BEFORE INSERT OR UPDATE ON finance.investment_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.validate_account_balance();
 
 -- Receivable
-CREATE TRIGGER trg_0100_validate_receivable_balance
+CREATE TRIGGER trg_0101_validate_receivable_balance
 BEFORE INSERT OR UPDATE ON finance.receivable_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.validate_account_balance();
 
 -- =========================================
--- 03. Function: update_receivable_status
+-- 04. Function: update_receivable_status
 -- =========================================
 -- Purpose:
 --   Automatically updates the status of a receivable account based on its
@@ -325,13 +388,13 @@ END;
 $$;
 
 -- Create trigger on receivable_accounts table (fully schema-qualified)
-CREATE TRIGGER trg_0101_receivable_status
+CREATE TRIGGER trg_0102_receivable_status
 BEFORE INSERT OR UPDATE ON finance.receivable_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.update_receivable_status();
 
 -- =========================================
--- 04. Function: update_loan_status
+-- 05. Function: update_loan_status
 -- =========================================
 -- Purpose:
 --   Automatically updates the status of a loan account based on its
@@ -381,13 +444,13 @@ END;
 $$;
 
 -- Create trigger on loan_accounts table (fully schema-qualified)
-CREATE TRIGGER trg_0101_loan_status
+CREATE TRIGGER trg_0102_loan_status
 BEFORE INSERT OR UPDATE ON finance.loan_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.update_loan_status();
 
 -- =========================================
--- 05. Function: prevent_balance_change_if_transactions
+-- 06. Function: prevent_balance_change_if_transactions
 -- =========================================
 -- Purpose:
 --   Prevents modification of account balances, currency, or deletion/soft-delete
@@ -398,7 +461,7 @@ EXECUTE FUNCTION finance.update_loan_status();
 --   - Checks if the account has any active transactions using
 --     the helper function `account_has_active_transactions_internal`.
 --   - Raises exceptions to block:
---       * Balance changes (per account type: cash, bank, credit card, loan, investment, crypto, wallet, receivable)
+--       * Balance changes (per account type: cash, bank, credit card, loan, investment, wallet, receivable)
 --       * Currency changes
 --       * Hard deletes
 --       * Soft deletes
@@ -533,53 +596,53 @@ $$;
 -- Create triggers on each specialized account table (fully schema-qualified)
 
 -- Cash
-CREATE TRIGGER trg_0102_prevent_cash_balance_change
+CREATE TRIGGER trg_0103_prevent_cash_balance_change
 BEFORE UPDATE OR DELETE ON finance.cash_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_balance_change_if_transactions();
 
 -- Bank
-CREATE TRIGGER trg_0102_prevent_bank_balance_change
+CREATE TRIGGER trg_0103_prevent_bank_balance_change
 BEFORE UPDATE OR DELETE ON finance.bank_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_balance_change_if_transactions();
 
 -- Wallet
-CREATE TRIGGER trg_0102_prevent_wallet_balance_change
+CREATE TRIGGER trg_0103_prevent_wallet_balance_change
 BEFORE UPDATE OR DELETE ON finance.wallet_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_balance_change_if_transactions();
 
 -- Credit Card
-CREATE TRIGGER trg_0102_prevent_credit_card_balance_change
+CREATE TRIGGER trg_0103_prevent_credit_card_balance_change
 BEFORE UPDATE OR DELETE ON finance.credit_card_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_balance_change_if_transactions();
 
 -- Investment
-CREATE TRIGGER trg_0102_prevent_investment_balance_change
+CREATE TRIGGER trg_0103_prevent_investment_balance_change
 BEFORE UPDATE OR DELETE ON finance.investment_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_balance_change_if_transactions();
 
 -- Loan
-CREATE TRIGGER trg_0102_prevent_loan_balance_change
+CREATE TRIGGER trg_0103_prevent_loan_balance_change
 BEFORE UPDATE OR DELETE ON finance.loan_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_balance_change_if_transactions();
 
 -- Receivable
-CREATE TRIGGER trg_0102_prevent_receivable_balance_change
+CREATE TRIGGER trg_0103_prevent_receivable_balance_change
 BEFORE UPDATE OR DELETE ON finance.receivable_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_balance_change_if_transactions();
 
 -- =========================================
--- 06. Function: prevent_specialized_soft_delete
+-- 07. Function: prevent_specialized_soft_delete
 -- =========================================
 -- Purpose:
 --   Prevents direct soft-delete operations on specialized account tables
---   (cash, bank, credit card, loan, investment, crypto, wallet, receivable)
+--   (cash, bank, credit card, loan, investment, wallet, receivable)
 --   unless the parent account trigger explicitly allows it.
 --
 -- Behavior:
@@ -623,49 +686,49 @@ END;
 $$;
 
 -- Cash
-CREATE TRIGGER trg_0103_prevent_cash_soft_delete
+CREATE TRIGGER trg_0104_prevent_cash_soft_delete
 BEFORE UPDATE ON finance.cash_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_specialized_soft_delete();
 
 -- Bank
-CREATE TRIGGER trg_0103_prevent_bank_soft_delete
+CREATE TRIGGER trg_0104_prevent_bank_soft_delete
 BEFORE UPDATE ON finance.bank_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_specialized_soft_delete();
 
 -- Credit Card
-CREATE TRIGGER trg_0103_prevent_credit_card_soft_delete
+CREATE TRIGGER trg_0104_prevent_credit_card_soft_delete
 BEFORE UPDATE ON finance.credit_card_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_specialized_soft_delete();
 
 -- Loan
-CREATE TRIGGER trg_0103_prevent_loan_soft_delete
+CREATE TRIGGER trg_0104_prevent_loan_soft_delete
 BEFORE UPDATE ON finance.loan_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_specialized_soft_delete();
 
 -- Investment
-CREATE TRIGGER trg_0103_prevent_investment_soft_delete
+CREATE TRIGGER trg_0104_prevent_investment_soft_delete
 BEFORE UPDATE ON finance.investment_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_specialized_soft_delete();
 
 -- Wallet
-CREATE TRIGGER trg_0103_prevent_wallet_soft_delete
+CREATE TRIGGER trg_0104_prevent_wallet_soft_delete
 BEFORE UPDATE ON finance.wallet_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_specialized_soft_delete();
 
 -- Receivable
-CREATE TRIGGER trg_0103_prevent_receivable_soft_delete
+CREATE TRIGGER trg_0104_prevent_receivable_soft_delete
 BEFORE UPDATE ON finance.receivable_accounts
 FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_specialized_soft_delete();
 
 -- =========================================
--- 07. Function: prevent_account_type_change
+-- 08. Function: prevent_account_type_change
 -- =========================================
 -- Purpose:
 --   Prevents changing an account’s type after it has been created.
@@ -716,7 +779,7 @@ FOR EACH ROW
 EXECUTE FUNCTION finance.prevent_account_type_change();
 
 -- =========================================
--- 08. Function: validate_account_modification
+-- 09. Function: validate_account_modification
 -- =========================================
 -- Purpose:
 --   Prevents modification or deletion of accounts that have existing transactions.
@@ -794,7 +857,7 @@ FOR EACH ROW
 EXECUTE FUNCTION finance.validate_account_modification();
 
 -- =========================================
--- 09. Function: soft_delete_specialized_account
+-- 10. Function: soft_delete_specialized_account
 -- =========================================
 -- Purpose:
 --   Automatically soft deletes the corresponding specialized account when a parent account is soft deleted.
@@ -802,7 +865,7 @@ EXECUTE FUNCTION finance.validate_account_modification();
 --
 -- Behavior:
 --   - AFTER UPDATE on accounts: Checks if deleted_at was set
---   - Soft deletes the relevant specialized account (cash, bank, credit_card, loan, investment, crypto, wallet, receivable)
+--   - Soft deletes the relevant specialized account (cash, bank, credit_card, loan, investment, wallet, receivable)
 --   - Updates the specialized account's updated_at timestamp to reflect the change
 --
 -- Parameters:

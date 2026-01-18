@@ -34,7 +34,7 @@ CREATE SCHEMA IF NOT EXISTS core;
 -- =========================================
 -- Account Types
 CREATE TYPE finance.account_type AS ENUM (
-  'cash','bank','credit_card','loan','investment','crypto','wallet','receivable'
+  'cash','bank','credit_card','loan','investment','wallet','receivable'
 );
 -- Transaction Types
 CREATE TYPE finance.transaction_type AS ENUM (
@@ -49,17 +49,15 @@ CREATE TYPE finance.transfer_method AS ENUM (
     'payment',            -- Cash/Credit Card to Credit Card or others
     'repay',              -- Cash/Credit Card/Loan to Loan
     'invest',             -- Cash/Bank/Credit Card/Loan to Investment
-    'exchange',           -- Cash/Bank/Credit Card/Loan/Investment/Crypto to Crypto
-    'wallet',             -- Cash/Bank/Credit Card/Loan/Investment/Crypto to Wallet
-    'receive',            -- Cash/Bank/Credit Card/Loan/Investment/Crypto/Wallet to Receivable
+    'wallet',             -- Cash/Bank/Credit Card/Loan/Investment to Wallet
+    'receive',            -- Cash/Bank/Credit Card/Loan/Investment/Wallet to Receivable
     'withdrawal',        -- Bank to Cash
     'cash_advance',      -- Credit Card to Cash
     'bank_payment',      -- Credit Card to Bank
     'loan',               -- Loan to Loan
     'divest',             -- Investment to Cash
-    'cash_out',          -- Crypto/Wallet to Cash
-    'crypto',            -- Crypto to Crypto
-    'bank_transfer',     -- Bank/Loan/Investment/Crypto/Wallet to Bank
+    'cash_out',          -- Wallet to Cash
+    'bank_transfer',     -- Bank/Loan/Investment/Wallet to Bank
     'receivable',        -- Receivable to Receivable
     'other'              -- Default / Unspecified transfer method
 );
@@ -67,6 +65,51 @@ CREATE TYPE finance.transfer_method AS ENUM (
 CREATE TYPE finance.counterparty_type AS ENUM ('person','merchant','company','bank','government','organization','other');
 -- Recurrence frequency for the recurring engine
 CREATE TYPE finance.recurrence_frequency AS ENUM ('daily','weekly','monthly','yearly');
+-- Investment Account Types
+CREATE TYPE finance.investment_account_type AS ENUM (
+  'brokerage',        -- regular taxable brokerage
+  'retirement',       -- pension / IRA / EPF / 401k equivalent
+  'crypto_exchange',  -- Binance, Coinbase, etc.
+  'robo_advisor',     -- managed portfolios
+  'private_investment', -- angel, PE, manual tracking
+  'other'
+);
+-- Asset Types
+CREATE TYPE finance.asset_type AS ENUM (
+  -- Financial / tradable assets
+  'stock',            -- equities listed on a stock exchange
+  'etf',              -- exchange-traded funds
+  'mutual_fund',      -- mutual fund units
+  'bond',             -- government, corporate bonds
+  'crypto',           -- cryptocurrencies (BTC, ETH, etc.)
+  'stablecoin',       -- USDT, USDC, BUSD, etc.
+  'commodity',        -- gold, silver, oil, other commodities
+
+  -- Real assets / tangible
+  'real_estate',      -- land, house, apartment, building
+  'vehicle',          -- car, motorcycle, boat
+  'collectible',      -- art, antiques, coins, NFTs
+  'private_investment', -- angel investment, PE, startups
+
+  -- Cash / liquid assets
+  'cash',             -- physical cash
+  'bank_deposit',     -- bank savings or checking accounts
+  'wallet'            -- e-wallets (PayPal, Skrill, etc.)
+);
+-- Investment Account Status
+CREATE TYPE finance.investment_event_type AS ENUM (
+  'buy',
+  'sell',
+  'dividend',
+  'interest',
+  'reinvest',
+  'split',
+  'merge',
+  'transfer_in',
+  'transfer_out',
+  'capital_return',
+  'valuation_update'
+);
 -- audit job status
 CREATE TYPE audit.job_status AS ENUM ('completed', 'failed', 'partial');
 
@@ -92,7 +135,7 @@ CREATE TABLE finance.accounts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   profile_id UUID NOT NULL REFERENCES core.profiles(id), -- account owner
   account_name VARCHAR(100) NOT NULL,  -- display name for the account
-  type finance.account_type NOT NULL,   -- type: cash, bank, credit_card, loan, investment, crypto, wallet, receivable
+  type finance.account_type NOT NULL,   -- type: cash, bank, credit_card, loan, investment, wallet, receivable
   currency VARCHAR(10) NOT NULL,       -- currency used in this account, e.g., USD, LKR, BTC
   deleted_at timestamptz NULL DEFAULT NULL,
   created_at timestamptz DEFAULT now() NOT NULL,
@@ -158,6 +201,24 @@ CREATE TABLE finance.exchange_rates (
   to_currency VARCHAR(10) NOT NULL,
   rate NUMERIC NOT NULL CHECK (rate > 0),
   source TEXT DEFAULT NULL,
+  created_at timestamptz DEFAULT now() NOT NULL,
+  updated_at timestamptz DEFAULT now() NOT NULL,
+  deleted_at timestamptz NULL DEFAULT NULL
+);
+
+-- =========================================
+-- Investment Assets
+-- =========================================
+CREATE TABLE finance.investment_assets (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  profile_id UUID NOT NULL REFERENCES core.profiles(id),
+  asset_type finance.asset_type NOT NULL,  -- stock, etf, bond, crypto, mutual_fund, real_estate
+  symbol VARCHAR(50) NOT NULL,
+  name VARCHAR(255) NULL DEFAULT NULL,
+  exchange VARCHAR(50) NULL DEFAULT NULL,
+  currency VARCHAR(10) NOT NULL,
+  current_price DECIMAL(36,18) NOT NULL,
+  price_updated_at TIMESTAMPTZ DEFAULT now() NOT NULL,
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   deleted_at timestamptz NULL DEFAULT NULL
@@ -244,16 +305,17 @@ CREATE TABLE finance.loan_accounts (
 -- Investment Accounts
 CREATE TABLE finance.investment_accounts (
   account_id UUID PRIMARY KEY REFERENCES finance.accounts(id),
-  investment_type VARCHAR(50) NOT NULL,      -- stocks, bonds, mutual funds, etc.
+  type finance.investment_account_type NOT NULL,
   institution_name VARCHAR(100),
-  account_no VARCHAR(50) NOT NULL,
-  portfolio_value DECIMAL(36,18) DEFAULT 0 NOT NULL,
+  account_no VARCHAR(50) NULL DEFAULT NULL,
+  portfolio_value DECIMAL(36,18) DEFAULT 0 NOT NULL,          -- portfolio_value = total value of all assets in this account
+  portfolio_value_updated_at timestamptz DEFAULT now() NOT NULL,
   status VARCHAR(20) DEFAULT 'active' NOT NULL,
   notes TEXT,
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   deleted_at timestamptz NULL DEFAULT NULL,
-  
+
   CONSTRAINT chk_investment_portfolio_nonnegative CHECK (portfolio_value >= 0)
 );
 
@@ -355,15 +417,13 @@ CREATE TABLE finance.transactions_expense (
 -- Investment Transactions
 CREATE TABLE finance.transactions_investment (
   transaction_id UUID PRIMARY KEY REFERENCES finance.transactions(id),
-  -- The account used to fund the investment (cash, bank, wallet)
-  funding_account_id UUID NOT NULL REFERENCES finance.accounts(id),
-  -- The destination investment account (stocks, bonds, crypto, etc.)
   investment_account_id UUID NOT NULL REFERENCES finance.accounts(id),
-  asset_type VARCHAR(50) NOT NULL,         -- stock, bond, crypto, etc.
-  asset_symbol VARCHAR(50),
-  platform VARCHAR(100) NOT NULL,
-  risk_level finance.risk_level DEFAULT 'medium' NOT NULL,
-
+  asset_id UUID REFERENCES finance.investment_assets(id) NOT NULL,
+  event_type finance.investment_event_type NOT NULL,
+  quantity DECIMAL(36,18) NULL,                             -- NULL for dividends
+  price_per_unit DECIMAL(36,18) NULL,                       -- buy/sell only
+  funding_account_id UUID REFERENCES finance.accounts(id),                -- buy
+  receiving_account_id UUID REFERENCES finance.accounts(id),              -- sell / dividend
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   deleted_at timestamptz NULL DEFAULT NULL
@@ -519,6 +579,7 @@ INSERT INTO audit.audit_table_registry (table_schema, table_name) VALUES
   ('finance','expense_categories'),
   ('finance','expense_subcategories'),
   ('finance','income_sources'),
+  ('finance','investment_assets'),
   ('finance','transactions'),
   ('finance','transactions_income'),
   ('finance','transactions_expense'),

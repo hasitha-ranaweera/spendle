@@ -239,6 +239,50 @@ CREATE POLICY delete_counterparties_combined ON finance.counterparties
     );
 
 -- =========================================
+-- INVESTMENT ASSETS
+-- =========================================
+ALTER TABLE finance.investment_assets ENABLE ROW LEVEL SECURITY;
+
+-- SELECT: user can see their own active investment assets
+CREATE POLICY select_own_investment_assets
+    ON finance.investment_assets
+    FOR SELECT
+    USING (
+        profile_id = util.current_active_profile_id_internal()
+        AND deleted_at IS NULL
+    );
+
+-- INSERT: user may insert only their own investment assets
+CREATE POLICY insert_own_investment_assets
+    ON finance.investment_assets
+    FOR INSERT
+    WITH CHECK (
+        profile_id = util.current_active_profile_id_internal()
+    );
+
+-- UPDATE: user may update their own active investment assets
+CREATE POLICY update_own_investment_assets
+    ON finance.investment_assets
+    FOR UPDATE
+    USING (
+        profile_id = util.current_active_profile_id_internal()
+        AND deleted_at IS NULL
+    )
+    WITH CHECK (
+        profile_id = util.current_active_profile_id_internal()
+        AND deleted_at IS NULL
+    );
+
+-- DELETE: admin-only hard delete after soft delete
+CREATE POLICY delete_investment_assets_combined
+    ON finance.investment_assets
+    FOR DELETE
+    USING (
+        deleted_at IS NOT NULL
+        AND util.check_admin_permissions_internal()
+    );
+
+-- =========================================
 -- TRANSACTIONS
 -- =========================================
 ALTER TABLE finance.transactions ENABLE ROW LEVEL SECURITY;

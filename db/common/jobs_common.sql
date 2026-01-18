@@ -56,7 +56,7 @@ DECLARE
         -- Categories and sources
         'finance.expense_subcategories', 'finance.expense_categories',
         'finance.income_sources', 'finance.counterparties',
-        'finance.exchange_rates'
+        'finance.investment_assets', 'finance.exchange_rates'
     ];
 
     v_table TEXT;

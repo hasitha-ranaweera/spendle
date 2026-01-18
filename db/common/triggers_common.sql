@@ -187,6 +187,7 @@ DECLARE
         ['finance','expense_categories'], 
         ['finance','expense_subcategories'], 
         ['finance','income_sources'], 
+        ['finance','investment_assets'], 
         ['finance','transactions_recurring'],
         ['finance','cash_accounts'], 
         ['finance','bank_accounts'], 

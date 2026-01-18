@@ -166,7 +166,7 @@ $$;
 --   - For account types requiring a counterparty (loan, receivable), validates that
 --     the counterparty exists and belongs to the current user.
 --   - Inserts into the appropriate specialized table based on the account type:
---       cash, bank, credit_card, loan, investment, crypto, wallet, receivable.
+--       cash, bank, credit_card, loan, investment, wallet, receivable.
 --   - Handles numeric fields safely using get_json_numeric_internal to ensure proper casting
 --     and default values.
 --   - Raises clear exceptions for permission errors, invalid account type, invalid
@@ -333,12 +333,12 @@ BEGIN
             );
 
         WHEN 'investment' THEN
-            INSERT INTO finance.investment_accounts(account_id, investment_type, institution_name, account_no, portfolio_value, status, notes)
+            INSERT INTO finance.investment_accounts(account_id, type, institution_name, account_no, portfolio_value, status, notes)
             VALUES (
                 v_account_id,
-                COALESCE(p_details->>'investment_type', 'Stock'),
+                COALESCE(p_details->>'type', 'other'),
                 COALESCE(p_details->>'institution_name', 'Unknown'),
-                COALESCE(p_details->>'account_no', '0000'),
+                COALESCE(p_details->>'account_no', '0000-0000-0000-0000'),
                 v_portfolio_value,
                 COALESCE(p_details->>'status', 'active'),
                 COALESCE(p_details->>'notes', 'Default investment account')
@@ -569,7 +569,7 @@ BEGIN
         WHEN 'investment' THEN
             UPDATE finance.investment_accounts
             SET
-                investment_type = COALESCE(p_update_data->>'investment_type', investment_type),
+                type = COALESCE(p_update_data->>'type', type),
                 institution_name = COALESCE(p_update_data->>'institution_name', institution_name),
                 account_no = COALESCE(p_update_data->>'account_no', account_no),
                 portfolio_value = COALESCE(v_portfolio_value, portfolio_value),
@@ -902,7 +902,7 @@ BEGIN
         )
        OR EXISTS (
         SELECT 1 FROM finance.transactions_investment ti
-        WHERE ti.transaction_id = t.id AND (ti.funding_account_id = p_account_id OR ti.investment_account_id = p_account_id)
+        WHERE ti.transaction_id = t.id AND (ti.funding_account_id = p_account_id OR ti.investment_account_id = p_account_id OR ti.receiving_account_id = p_account_id)
         )
        OR EXISTS (
         SELECT 1 FROM finance.transactions_borrow tb
@@ -1017,7 +1017,7 @@ BEGIN
         RETURN jsonb_build_object(
             'success', false,
             'code', 'MISSING_ACCOUNT_TYPE',
-            'message', 'Currency is required',
+            'message', 'Account type is required',
             'data', NULL
         );
     END IF;
@@ -1561,7 +1561,6 @@ BEGIN
             WHEN 'credit_card' THEN COALESCE(cca.current_balance, 0)
             WHEN 'loan' THEN COALESCE(la.outstanding_amount, 0)
             WHEN 'investment' THEN COALESCE(ia.portfolio_value, 0)
-            WHEN 'crypto' THEN COALESCE(cra.balance, 0)
             WHEN 'wallet' THEN COALESCE(wa.balance, 0)
             WHEN 'receivable' THEN COALESCE(ra.amount_due, 0)
             ELSE 0
@@ -1572,7 +1571,6 @@ BEGIN
             WHEN 'credit_card' THEN COALESCE(cca.status, 'unknown')
             WHEN 'loan' THEN COALESCE(la.status, 'unknown')
             WHEN 'investment' THEN COALESCE(ia.status, 'unknown')
-            WHEN 'crypto' THEN COALESCE(cra.status, 'unknown')
             WHEN 'wallet' THEN COALESCE(wa.status, 'unknown')
             WHEN 'receivable' THEN COALESCE(ra.status, 'unknown')
             ELSE 'unknown'
@@ -1760,7 +1758,7 @@ $$;
 --
 -- Parameters:
 --   p_account_type finance.account_type - The account type to filter by
---     (e.g. cash, bank, credit_card, loan, investment, crypto,
+--     (e.g. cash, bank, credit_card, loan, investment,
 --      wallet, receivable).
 --
 -- Returns:
@@ -1923,7 +1921,7 @@ STABLE
 AS $$
 DECLARE
     v_user_id UUID := auth.uid();
-    v_accounts JSONB;
+    v_accounts JSONB := '[]'::jsonb;
 BEGIN
     IF v_user_id IS NULL THEN
         RETURN jsonb_build_object(
@@ -1934,14 +1932,16 @@ BEGIN
         );
     END IF;
 
-    -- Call internal function
-    v_accounts := finance.get_all_accounts_internal();
+    -- Convert TABLE result to JSONB
+    SELECT jsonb_agg(table_data)
+    INTO v_accounts
+    FROM finance.get_all_accounts_internal() table_data;
 
     RETURN jsonb_build_object(
         'success', true,
         'code', 'OK',
         'message', 'Fetched all accounts successfully',
-        'data', v_accounts
+        'data', COALESCE(v_accounts, '[]'::jsonb)
     );
 
 EXCEPTION
@@ -2083,7 +2083,7 @@ $$;
 --     internal function.
 -- =========================================
 CREATE OR REPLACE FUNCTION public.get_accounts_by_type(
-    p_account_type finance.account_type
+    p_account_type TEXT
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -2104,8 +2104,27 @@ BEGIN
         );
     END IF;
 
+    IF p_account_type IS NULL OR trim(p_account_type) = '' THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'MISSING_ACCOUNT_TYPE',
+            'message', 'Account type is required',
+            'data', NULL
+        );
+    END IF;
+
+    -- Validate account type
+    IF NOT util.is_valid_enum_internal('finance', 'account_type', p_account_type) THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'INVALID_ACCOUNT_TYPE',
+            'message', 'Invalid account type specified',
+            'data', NULL
+        );
+    END IF;
+
     -- Call internal function
-    v_accounts := finance.get_accounts_by_type_internal(p_account_type);
+    v_accounts := finance.get_accounts_by_type_internal(p_account_type::finance.account_type);
 
     RETURN jsonb_build_object(
         'success', true,
@@ -2154,7 +2173,7 @@ GRANT EXECUTE ON FUNCTION public.admin_soft_delete_account(UUID) TO authenticate
 GRANT EXECUTE ON FUNCTION public.admin_hard_delete_account(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.get_all_accounts() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.get_account_details(UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.get_accounts_by_type(finance.account_type) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_accounts_by_type(text) TO authenticated;
 
 -- ================================
 -- Function Documentation

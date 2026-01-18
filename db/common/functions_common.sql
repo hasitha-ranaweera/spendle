@@ -223,7 +223,7 @@ RETURNS uuid
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, core
-VOLATILE
+STABLE
 AS $$
 DECLARE
     v_profile_id uuid;
@@ -233,8 +233,7 @@ BEGIN
     FROM core.profiles p
     WHERE p.user_id = auth.uid()
       AND p.deleted_at IS NULL
-    LIMIT 1
-    FOR SHARE;
+    LIMIT 1;
 
     RETURN v_profile_id;
 END;
@@ -938,7 +937,7 @@ BEGIN
     -- Validate table name (allow-list)
     IF p_table_name NOT IN (
         'finance.accounts', 'finance.transactions', 'finance.expense_categories', 'finance.expense_subcategories',
-        'finance.income_sources', 'finance.counterparties', 'finance.transactions_recurring',
+        'finance.income_sources', 'finance.counterparties', 'finance.investment_assets', 'finance.transactions_recurring',
         'finance.cash_accounts', 'finance.bank_accounts', 'finance.credit_card_accounts', 'finance.loan_accounts',
         'finance.investment_accounts', 'finance.wallet_accounts', 'finance.receivable_accounts',
         'finance.transactions_income', 'finance.transactions_expense', 'finance.transactions_investment',
@@ -1088,6 +1087,18 @@ BEGIN
         END IF;
 
         DELETE FROM finance.transactions_income WHERE source_id = p_record_id;
+    END IF;
+
+    -- Investment asset cascade
+    IF p_table_name = 'finance.investment_assets' THEN
+        PERFORM 1 FROM finance.investment_assets WHERE id = p_record_id FOR UPDATE;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION
+            'Investment asset does not exist'
+            USING ERRCODE = '02000';
+        END IF;
+
+        DELETE FROM finance.transactions_investment WHERE asset_id = p_record_id;
     END IF;
 
     -- Finally, hard-delete main row
