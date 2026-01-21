@@ -98,17 +98,16 @@ CREATE TYPE finance.asset_type AS ENUM (
 );
 -- Investment Account Status
 CREATE TYPE finance.investment_event_type AS ENUM (
-  'buy',
-  'sell',
-  'dividend',
-  'interest',
-  'reinvest',
-  'split',
-  'merge',
-  'transfer_in',
-  'transfer_out',
-  'capital_return',
-  'valuation_update'
+  'buy',             -- Purchase of an asset using cash, bank, wallet, credit card, or loan
+  'sell',            -- Sale of an asset to convert it back into cash/bank/wallet
+  'dividend',        -- Dividend received from an investment (cash or stock)
+  'interest',        -- Interest received from bonds or fixed-income investments
+  'reinvest',        -- Reinvest dividends or interest to buy more of the same asset
+  'split',           -- Stock split or unit split; adjusts quantity without cash flow
+  'merge',           -- Reverse split or merge of units; adjusts quantity without cash flow
+  'capital_return',  -- Partial return of invested principal; cash returned to account
+  'valuation_update',-- Update of asset market value (unrealized gain/loss); no cash movement
+  'other'            -- Optional placeholder for any future or custom investment events
 );
 -- audit job status
 CREATE TYPE audit.job_status AS ENUM ('completed', 'failed', 'partial');
@@ -308,15 +307,14 @@ CREATE TABLE finance.investment_accounts (
   type finance.investment_account_type NOT NULL,
   institution_name VARCHAR(100),
   account_no VARCHAR(50) NULL DEFAULT NULL,
-  portfolio_value DECIMAL(36,18) DEFAULT 0 NOT NULL,          -- portfolio_value = total value of all assets in this account
-  portfolio_value_updated_at timestamptz DEFAULT now() NOT NULL,
+  capital_investment DECIMAL(36,18) NOT NULL DEFAULT 0,
   status VARCHAR(20) DEFAULT 'active' NOT NULL,
   notes TEXT,
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   deleted_at timestamptz NULL DEFAULT NULL,
 
-  CONSTRAINT chk_investment_portfolio_nonnegative CHECK (portfolio_value >= 0)
+  CONSTRAINT chk_capital_investment_nonnegative CHECK (capital_investment >= 0)
 );
 
 -- Wallet Accounts
@@ -351,6 +349,20 @@ CREATE TABLE finance.receivable_accounts (
   CONSTRAINT chk_receivable_principal_nonnegative CHECK (principal_amount > 0),
   CONSTRAINT chk_receivable_amount_due_nonnegative CHECK (amount_due >= 0),
   CONSTRAINT chk_receivable_amount_due_not_exceed_principal CHECK (amount_due <= principal_amount)
+);
+
+-- =========================================
+-- Investment Accounts Holdings
+-- =========================================
+CREATE TABLE finance.investment_holdings (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id UUID NOT NULL REFERENCES finance.investment_accounts(account_id),
+  asset_id UUID NOT NULL REFERENCES finance.investment_assets(id),
+  quantity DECIMAL(36,18) DEFAULT 0 NOT NULL,
+  average_cost DECIMAL(36,18) DEFAULT 0 NOT NULL, -- optional: weighted average cost
+  created_at timestamptz DEFAULT now() NOT NULL,
+  updated_at timestamptz DEFAULT now() NOT NULL,
+  deleted_at timestamptz NULL DEFAULT NULL
 );
 
 -- =========================================
@@ -422,8 +434,7 @@ CREATE TABLE finance.transactions_investment (
   event_type finance.investment_event_type NOT NULL,
   quantity DECIMAL(36,18) NULL,                             -- NULL for dividends
   price_per_unit DECIMAL(36,18) NULL,                       -- buy/sell only
-  funding_account_id UUID REFERENCES finance.accounts(id),                -- buy
-  receiving_account_id UUID REFERENCES finance.accounts(id),              -- sell / dividend
+  unit VARCHAR(10) NULL,                                    -- g/kg for commodities, shares for stocks, etc.     
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   deleted_at timestamptz NULL DEFAULT NULL

@@ -216,7 +216,7 @@ DECLARE
     v_principal_amount NUMERIC;
     v_outstanding_amount NUMERIC;
     v_term_months INT;
-    v_portfolio_value NUMERIC;
+    v_capital_investment NUMERIC;
     v_amount_due NUMERIC;
 BEGIN
     -- Enable RLS
@@ -242,7 +242,7 @@ BEGIN
     v_principal_amount := util.get_json_numeric_internal(p_details, 'principal_amount', 'DECIMAL', 0);
     v_outstanding_amount := util.get_json_numeric_internal(p_details, 'outstanding_amount', 'DECIMAL', 0);
     v_term_months := util.get_json_numeric_internal(p_details, 'term_months', 'INT', 12);
-    v_portfolio_value := util.get_json_numeric_internal(p_details, 'portfolio_value', 'DECIMAL', 0);
+    v_capital_investment := util.get_json_numeric_internal(p_details, 'capital_investment', 'DECIMAL', 0);
     v_amount_due := util.get_json_numeric_internal(p_details, 'amount_due', 'DECIMAL', 0);
 
     -- Insert base account
@@ -333,13 +333,13 @@ BEGIN
             );
 
         WHEN 'investment' THEN
-            INSERT INTO finance.investment_accounts(account_id, type, institution_name, account_no, portfolio_value, status, notes)
+            INSERT INTO finance.investment_accounts(account_id, type, institution_name, account_no, capital_investment, status, notes)
             VALUES (
                 v_account_id,
                 COALESCE(p_details->>'type', 'other'),
                 COALESCE(p_details->>'institution_name', 'Unknown'),
                 COALESCE(p_details->>'account_no', '0000-0000-0000-0000'),
-                v_portfolio_value,
+                v_capital_investment,
                 COALESCE(p_details->>'status', 'active'),
                 COALESCE(p_details->>'notes', 'Default investment account')
             );
@@ -466,7 +466,7 @@ DECLARE
     v_principal_amount DECIMAL(36,18);
     v_outstanding_amount DECIMAL(36,18);
     v_term_months INT;
-    v_portfolio_value DECIMAL(36,18);
+    v_capital_investment DECIMAL(36,18);
     v_amount_due DECIMAL(36,18);
 BEGIN
     -- Enable Row-Level Security
@@ -517,7 +517,7 @@ BEGIN
     v_principal_amount := util.get_json_numeric_internal(p_update_data, 'principal_amount', 'DECIMAL', NULL);
     v_outstanding_amount := util.get_json_numeric_internal(p_update_data, 'outstanding_amount', 'DECIMAL', NULL);
     v_term_months := util.get_json_numeric_internal(p_update_data, 'term_months', 'INT', NULL);
-    v_portfolio_value := util.get_json_numeric_internal(p_update_data, 'portfolio_value', 'DECIMAL', NULL);
+    v_capital_investment := util.get_json_numeric_internal(p_update_data, 'capital_investment', 'DECIMAL', NULL);
     v_amount_due := util.get_json_numeric_internal(p_update_data, 'amount_due', 'DECIMAL', NULL);
 
     -- Update base account fields
@@ -572,7 +572,7 @@ BEGIN
                 type = COALESCE(p_update_data->>'type', type),
                 institution_name = COALESCE(p_update_data->>'institution_name', institution_name),
                 account_no = COALESCE(p_update_data->>'account_no', account_no),
-                portfolio_value = COALESCE(v_portfolio_value, portfolio_value),
+                capital_investment = COALESCE(v_capital_investment, capital_investment),
                 status = COALESCE(p_update_data->>'status', status),
                 notes = COALESCE(p_update_data->>'notes', notes)
             WHERE account_id = p_account_id AND deleted_at IS NULL;
@@ -1560,7 +1560,7 @@ BEGIN
             WHEN 'bank' THEN COALESCE(ba.balance, 0)
             WHEN 'credit_card' THEN COALESCE(cca.current_balance, 0)
             WHEN 'loan' THEN COALESCE(la.outstanding_amount, 0)
-            WHEN 'investment' THEN COALESCE(ia.portfolio_value, 0)
+            WHEN 'investment' THEN COALESCE(ia.capital_investment, 0)
             WHEN 'wallet' THEN COALESCE(wa.balance, 0)
             WHEN 'receivable' THEN COALESCE(ra.amount_due, 0)
             ELSE 0

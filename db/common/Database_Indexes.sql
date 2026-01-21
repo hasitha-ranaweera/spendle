@@ -56,6 +56,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS investment_assets_type_symbol_exchange_active_
 ON finance.investment_assets (asset_type, symbol, exchange)
 WHERE deleted_at IS NULL;
 
+-- Active investment holdings per account + asset
+CREATE UNIQUE INDEX IF NOT EXISTS unique_investment_account_asset
+ON finance.investment_holdings (account_id, asset_id)
+WHERE deleted_at IS NULL;
+
 -- ===============================================================================
 -- 2. Foreign key / per-user indexes (for RLS and joins)
 -- ===============================================================================

@@ -113,68 +113,6 @@ END;
 $$;
 
 -- =========================================
--- 02. Function: set_investment_portfolio_value
--- =========================================
--- Purpose:
---   Automatically maintains the `portfolio_value_updated_at` timestamp
---   for investment accounts whenever the portfolio value is initialized
---   or modified.
---
--- Behavior:
---   - BEFORE INSERT:
---       * Sets `portfolio_value_updated_at` to the current timestamp.
---   - BEFORE UPDATE:
---       * Updates `portfolio_value_updated_at` only if `portfolio_value`
---         has changed compared to the previous value.
---       * Leaves the timestamp unchanged for metadata-only updates.
---
--- Parameters:
---   NEW (trigger record) - The new investment account row being inserted or updated.
---   OLD (trigger record) - The existing row prior to update (UPDATE operations only).
---
--- Returns:
---   NEW - The row with an updated `portfolio_value_updated_at` when applicable.
---
--- Notes:
---   - Uses SECURITY DEFINER to ensure consistent execution regardless of RLS.
---   - Uses `IS DISTINCT FROM` for NULL-safe comparison, future-proofing the logic.
---   - Implemented as a BEFORE trigger to allow safe mutation of NEW values.
---   - Designed to be purely metadata-focused and independent of balance validation
---     or transaction-prevention logic.
--- =========================================
-CREATE OR REPLACE FUNCTION finance.set_investment_portfolio_value()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog, finance
-VOLATILE
-AS $$
-BEGIN
-    -- On INSERT, always initialize portfolio_value_updated_at
-    IF TG_OP = 'INSERT' THEN
-        NEW.portfolio_value_updated_at := now();
-        RETURN NEW;
-    END IF;
-
-    -- On UPDATE, update timestamp only if portfolio_value changed
-    IF TG_OP = 'UPDATE' THEN
-        IF NEW.portfolio_value IS DISTINCT FROM OLD.portfolio_value THEN
-            NEW.portfolio_value_updated_at := now();
-        END IF;
-
-        RETURN NEW;
-    END IF;
-
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER trg_0100_set_investment_portfolio_value
-BEFORE INSERT OR UPDATE ON finance.investment_accounts
-FOR EACH ROW
-EXECUTE FUNCTION finance.set_investment_portfolio_value();
-
--- =========================================
 -- 03. Function: validate_account_balance
 -- =========================================
 -- Purpose:
@@ -263,7 +201,7 @@ BEGIN
             END IF;
 
         WHEN 'investment_accounts' THEN
-            IF NEW.portfolio_value IS NULL OR NEW.portfolio_value < 0 THEN
+            IF NEW.capital_investment IS NULL OR NEW.capital_investment < 0 THEN
                 RAISE EXCEPTION 'Investment account value cannot be negative or empty.'
                     USING ERRCODE = '22023';
             END IF;
@@ -531,7 +469,7 @@ BEGIN
                 END IF;
 
             WHEN 'investment_accounts' THEN
-                IF OLD.portfolio_value IS DISTINCT FROM NEW.portfolio_value THEN
+                IF OLD.capital_investment IS DISTINCT FROM NEW.capital_investment THEN
                     v_balance_changed := TRUE;
                 END IF;
 
