@@ -109,66 +109,40 @@ SET search_path = pg_catalog
 VOLATILE
 AS $$
 DECLARE
-    v_pk_col text;
-    v_pk_type text;
-    v_pk_val text;
-    v_target_schema text := TG_TABLE_SCHEMA;
+    v_pk_col TEXT;
+    v_pk_val UUID;
 BEGIN
     -- Skip soft delete if hard delete mode is on
     IF current_setting('app.hard_delete', true) = 'on' THEN
         RETURN OLD; -- allow actual delete
     END IF;
 
-    -- Determine primary key column dynamically
-    SELECT column_name, data_type
-    INTO v_pk_col, v_pk_type
-    FROM information_schema.columns
-    WHERE table_schema = v_target_schema
-      AND table_name = TG_TABLE_NAME
-      AND column_name IN ('id','account_id','transaction_id')
-    ORDER BY CASE column_name 
-                 WHEN 'id' THEN 1 
-                 WHEN 'account_id' THEN 2 
-                 WHEN 'transaction_id' THEN 3 
-             END
-    LIMIT 1;
+    -- Resolve primary key column (id / account_id / transaction_id)
+    v_pk_col := util.resolve_primary_key_column_internal(TG_TABLE_SCHEMA, TG_TABLE_NAME);
 
-   IF v_pk_col IS NULL THEN
-        RAISE EXCEPTION 'Cannot determine primary key column for %.%',
-            v_target_schema,
-            TG_TABLE_NAME
-            USING ERRCODE = 'P0002';
-    END IF;
-
-    -- Get primary key value from OLD row
-    EXECUTE format('SELECT ($1).%I::text', v_pk_col)
+    -- Extract primary key value from OLD row (UUID invariant)
+    EXECUTE format('SELECT ($1).%I', v_pk_col)
     INTO v_pk_val
     USING OLD;
 
-    -- Skip if primary key value is NULL
+    -- If PK is NULL, do not interfere
     IF v_pk_val IS NULL THEN
         RETURN OLD;
     END IF;
 
-    -- Perform soft delete with safe UUID handling
-    IF v_pk_type LIKE '%uuid%' THEN
-        BEGIN
-            EXECUTE format(
-                'UPDATE %I.%I SET deleted_at = NOW(), updated_at = NOW() WHERE %I = $1::uuid',
-                v_target_schema, TG_TABLE_NAME, v_pk_col
-            ) USING v_pk_val;
-        EXCEPTION WHEN invalid_text_representation THEN
-            -- Skip rows with invalid UUIDs
-            RETURN OLD;
-        END;
-    ELSE
-        EXECUTE format(
-            'UPDATE %I.%I SET deleted_at = NOW(), updated_at = NOW() WHERE %I = $1',
-            v_target_schema, TG_TABLE_NAME, v_pk_col
-        ) USING v_pk_val;
-    END IF;
+    -- Perform soft delete
+    EXECUTE format(
+        'UPDATE %I.%I
+         SET deleted_at = NOW(),
+             updated_at = NOW()
+         WHERE %I = $1',
+        TG_TABLE_SCHEMA,
+        TG_TABLE_NAME,
+        v_pk_col
+    )
+    USING v_pk_val;
 
-    -- Prevent actual delete
+    -- Prevent actual DELETE
     RETURN NULL;
 END;
 $$;
@@ -196,6 +170,7 @@ DECLARE
         ['finance','investment_accounts'], 
         ['finance','wallet_accounts'], 
         ['finance','receivable_accounts'],
+        ['finance', 'investment_holdings'],
         ['finance','transactions_income'], 
         ['finance','transactions_expense'], 
         ['finance','transactions_investment'],
@@ -386,6 +361,25 @@ BEGIN
         END;
     END IF;
 
+    -- f. Via investment holdings → investment account → account owner
+    IF v_affected_profile_id IS NULL
+       AND TG_TABLE_SCHEMA = 'finance'
+       AND TG_TABLE_NAME = 'investment_holdings'
+       AND v_row_data ? 'investment_account_id'
+       AND v_row_data -> 'investment_account_id' IS NOT NULL THEN
+        BEGIN
+            SELECT a.profile_id
+            INTO v_affected_profile_id
+            FROM finance.investment_accounts ia
+            JOIN finance.accounts a
+              ON a.id = ia.account_id
+            WHERE ia.account_id = (v_row_data -> 'investment_account_id')::uuid;
+        EXCEPTION
+            WHEN invalid_text_representation OR NO_DATA_FOUND THEN
+                v_affected_profile_id := NULL;
+        END;
+    END IF;
+
     -- Absolute safety net (should never happen in normal operation)
     IF v_affected_profile_id IS NULL THEN
         RAISE WARNING 'Audit skipped: unable to resolve v_affected_profile_id for %.%',
@@ -495,92 +489,3 @@ BEGIN
     END LOOP;
 END;
 $$;
-
--- =========================================
--- 04. Function: cascade_soft_delete_profile
--- =========================================
--- Purpose:
---   Soft-deletes a profile and all related child data.
---   Accounts and their related specialized accounts / transactions
---   are automatically handled by existing account/transaction triggers.
---   Additionally, soft-deletes counterparties, income sources, expense
---   categories & subcategories, recurring transactions, and exchange rates.
---
--- Behavior:
---   - Trigger fires BEFORE UPDATE OF deleted_at on core.profiles
---   - Sets deleted_at for the profile and child rows.
---   - Relies on existing account/transaction triggers for deep cascading.
---   - No hard delete occurs; historical data is preserved.
---
--- Parameters:
---   OLD - The profile row before update
---   NEW - The profile row being updated
---
--- Returns:
---   OLD - standard for BEFORE triggers
---
--- Notes:
---   - SECURITY DEFINER allows execution under row-level security
---   - Should be used only in combination with `deleted_at` field
--- =========================================
-CREATE OR REPLACE FUNCTION core.cascade_soft_delete_profile()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog, finance, core
-VOLATILE
-AS $$
-BEGIN
-    -- Soft-delete direct transactions (specialized transactions are handled via clean up triggers)
-    UPDATE finance.transactions
-    SET deleted_at = NOW(),
-        updated_at = NOW()
-    WHERE profile_id = OLD.id
-      AND deleted_at IS NULL;
-
-    -- Soft-delete income sources
-    UPDATE finance.income_sources
-    SET deleted_at = NOW(),
-        updated_at = NOW()
-    WHERE profile_id = OLD.id
-      AND deleted_at IS NULL;
-
-    -- Soft-delete expense categories (expense_subcategories are handled via clean up triggers)
-    UPDATE finance.expense_categories
-    SET deleted_at = NOW(),
-        updated_at = NOW()
-    WHERE profile_id = OLD.id
-      AND deleted_at IS NULL;
-
-    -- Soft-delete exchange rates
-    UPDATE finance.exchange_rates
-    SET deleted_at = NOW(),
-        updated_at = NOW()
-    WHERE profile_id = OLD.id
-      AND deleted_at IS NULL;
-
-    -- Soft-delete direct accounts (specialized accounts are handled via clean up triggers)
-    UPDATE finance.accounts
-    SET deleted_at = NOW(),
-        updated_at = NOW()
-    WHERE profile_id = OLD.id
-      AND deleted_at IS NULL;
-
-    -- Soft-delete counterparties
-    UPDATE finance.counterparties
-    SET deleted_at = NOW(),
-        updated_at = NOW()
-    WHERE profile_id = OLD.id
-      AND deleted_at IS NULL;
-
-    RETURN NEW;
-END;
-$$;
-
--- Trigger: before update on profiles
-CREATE TRIGGER trigger_0100_cascade_soft_delete_profile
-BEFORE UPDATE OF deleted_at
-ON core.profiles
-FOR EACH ROW
-WHEN (NEW.deleted_at IS NOT NULL)
-EXECUTE FUNCTION core.cascade_soft_delete_profile();

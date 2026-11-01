@@ -19,7 +19,7 @@
 -- Notes:
 --   - SECURITY DEFINER ensures the trigger executes with the privileges
 --     of its owner
---   - Uses public.check_admin_permissions() to allow admin override
+--   - Uses public.check_admin_permissions_internal() to allow admin override
 --   - Returns NEW for UPDATE operations, allowing the operation to proceed
 --   - Prevents accidental or unauthorized modification or deletion of exchange rates
 -- =========================================
@@ -27,7 +27,7 @@ CREATE OR REPLACE FUNCTION public.exchange_rate_permission_trigger()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     v_user_id UUID := auth.uid();
@@ -45,7 +45,7 @@ BEGIN
     END IF;
 
     -- Enforce ownership or admin permission
-    IF NOT (OLD.user_id = v_user_id OR public.check_admin_permissions()) THEN
+    IF NOT (OLD.profile_id = v_user_id OR public.check_admin_permissions_internal()) THEN
         RAISE EXCEPTION 'Permission denied for exchange rate %', OLD.id
             USING ERRCODE = '42501';
     END IF;
@@ -101,6 +101,7 @@ EXECUTE FUNCTION public.exchange_rate_permission_trigger();
 CREATE OR REPLACE FUNCTION public.validate_currency_code()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN

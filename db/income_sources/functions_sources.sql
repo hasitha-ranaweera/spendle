@@ -27,10 +27,20 @@ SECURITY INVOKER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
+    v_profile_id UUID;
     v_source_id UUID;
 BEGIN
-    INSERT INTO public.income_sources (user_id, name)
-    VALUES (auth.uid(), p_name)
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    INSERT INTO public.income_sources (profile_id, name)
+    VALUES (v_profile_id, p_name)
     RETURNING id INTO v_source_id;
 
     -- audit handled by AFTER INSERT trigger
@@ -139,7 +149,7 @@ $$;
 --   - SECURITY DEFINER is used so the function can check permissions and bypass RLS
 --     for admin operations.
 --   - User ownership is verified using auth.uid().
---   - Admin privileges are checked via public.check_admin_permissions().
+--   - Admin privileges are checked via public.check_admin_permissions_internal().
 --   - Related transactions in transactions_income prevent soft deletion.
 --   - Audit logging and enforcement of deleted_at timestamps are handled by triggers.
 -- =========================================
@@ -152,19 +162,28 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
+    v_profile_id UUID;
     v_exists BOOLEAN;
 BEGIN
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
     -- Check if the income source exists, belongs to the user, or user is admin
     IF NOT (
         EXISTS (
             SELECT 1
             FROM public.income_sources
             WHERE id = p_source_id
-              AND user_id = v_user_id
+              AND profile_id = v_profile_id
               AND deleted_at IS NULL
         )
-        OR public.check_admin_permissions()
+        OR public.check_admin_permissions_internal()
     ) THEN
         RAISE EXCEPTION 'Permission denied to soft delete income source %', p_source_id
             USING ERRCODE = '42501';
@@ -214,7 +233,7 @@ $$;
 -- Notes:
 --   - SECURITY DEFINER is used to allow the function to bypass
 --     RLS for admin operations.
---   - Admin privileges are verified via public.check_admin_permissions().
+--   - Admin privileges are verified via public.check_admin_permissions_internal().
 --   - The function sets a session variable 'app.hard_delete' to
 --     bypass soft-delete triggers during deletion.
 --   - An exception is raised if the source is not soft deleted,
@@ -232,7 +251,7 @@ SET search_path = public
 AS $$
 BEGIN
     -- Only admins can hard delete
-    IF NOT public.check_admin_permissions() THEN
+    IF NOT public.check_admin_permissions_internal() THEN
         RAISE EXCEPTION 'Only admins can hard delete income sources';
     END IF;
 

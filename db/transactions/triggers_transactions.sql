@@ -9,7 +9,7 @@
 --   - Checks that the account exists, is not deleted, and belongs to the current user
 --   - Checks that the transaction exists, is not deleted, and belongs to the current user
 --   - Raises an exception if either the account or transaction is missing or access is denied
---   - Raises an exception if the transaction user_id does not match the account user_id
+--   - Raises an exception if the transaction profile_id does not match the account profile_id
 --
 -- Parameters:
 --   NEW (trigger record) - The new row being inserted
@@ -28,27 +28,28 @@ CREATE OR REPLACE FUNCTION validate_transaction_user()
 RETURNS TRIGGER 
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 DECLARE 
     v_account_user UUID;
     v_tx_user UUID;
+    v_actor_user UUID := auth.uid();
 BEGIN
     -- Determine account_id based on table
     IF TG_TABLE_NAME = 'transactions_borrow' THEN
         -- Validate main loan account
-        SELECT user_id INTO v_account_user 
-        FROM public.accounts 
-        WHERE id = NEW.loan_account_id 
-          AND user_id = auth.uid()
+        SELECT profile_id INTO v_account_user
+        FROM public.accounts
+        WHERE id = NEW.loan_account_id
+          AND profile_id = v_actor_user
           AND deleted_at IS NULL;
 
         -- Validate disbursement account if provided
         IF NEW.disbursement_account_id IS NOT NULL THEN
-            PERFORM 1 
-            FROM public.accounts 
-            WHERE id = NEW.disbursement_account_id 
-              AND user_id = auth.uid() 
+            PERFORM 1
+            FROM public.accounts
+            WHERE id = NEW.disbursement_account_id
+              AND profile_id = v_actor_user
               AND deleted_at IS NULL;
             IF NOT FOUND THEN
                 RAISE EXCEPTION 'Disbursement account invalid or access denied';
@@ -57,18 +58,18 @@ BEGIN
 
     ELSIF TG_TABLE_NAME = 'transactions_lend' THEN
         -- Validate main receivable account
-        SELECT user_id INTO v_account_user 
-        FROM public.accounts 
-        WHERE id = NEW.receivable_account_id 
-          AND user_id = auth.uid()
+        SELECT profile_id INTO v_account_user
+        FROM public.accounts
+        WHERE id = NEW.receivable_account_id
+          AND profile_id = v_actor_user
           AND deleted_at IS NULL;
 
         -- Validate funding account if provided
         IF NEW.funding_account_id IS NOT NULL THEN
-            PERFORM 1 
-            FROM public.accounts 
-            WHERE id = NEW.funding_account_id 
-              AND user_id = auth.uid() 
+            PERFORM 1
+            FROM public.accounts
+            WHERE id = NEW.funding_account_id
+              AND profile_id = v_actor_user
               AND deleted_at IS NULL;
             IF NOT FOUND THEN
                 RAISE EXCEPTION 'Funding account invalid or access denied';
@@ -76,24 +77,24 @@ BEGIN
         END IF;
 
     ELSIF TG_TABLE_NAME = 'transactions_investment' THEN
-        -- Validate main investment account
-        SELECT user_id INTO v_account_user 
-        FROM public.accounts 
-        WHERE id = NEW.investment_account_id 
-          AND user_id = auth.uid()
-          AND deleted_at IS NULL;
+    -- Validate main investment account
+    SELECT profile_id INTO v_account_user
+    FROM public.accounts
+    WHERE id = NEW.investment_account_id
+      AND profile_id = v_actor_user
+      AND deleted_at IS NULL;
 
-        -- Validate funding account if provided
-        IF NEW.funding_account_id IS NOT NULL THEN
-            PERFORM 1 
-            FROM public.accounts 
-            WHERE id = NEW.funding_account_id 
-              AND user_id = auth.uid() 
-              AND deleted_at IS NULL;
-            IF NOT FOUND THEN
-                RAISE EXCEPTION 'Funding account invalid or access denied';
-            END IF;
+    -- Validate funding account if provided
+    IF NEW.funding_account_id IS NOT NULL THEN
+        PERFORM 1
+        FROM public.accounts
+        WHERE id = NEW.funding_account_id
+          AND profile_id = v_actor_user
+          AND deleted_at IS NULL;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Funding account invalid or access denied';
         END IF;
+    END IF;
 
     ELSIF TG_TABLE_NAME = 'transactions_transfer' THEN
         -- Prevent transfers from an account to itself
@@ -105,7 +106,7 @@ BEGIN
         PERFORM 1
         FROM public.accounts
         WHERE id = NEW.from_account
-          AND user_id = auth.uid()
+          AND profile_id = v_actor_user
           AND deleted_at IS NULL;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'From account invalid or access denied';
@@ -115,36 +116,38 @@ BEGIN
         PERFORM 1
         FROM public.accounts
         WHERE id = NEW.to_account
-          AND user_id = auth.uid()
+          AND profile_id = v_actor_user
           AND deleted_at IS NULL;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'To account invalid or access denied';
         END IF;
 
         -- Set account_user for final check
-        v_account_user := auth.uid();
+        v_account_user := v_actor_user;
 
     ELSE
         -- Generic account validation
-        SELECT user_id INTO v_account_user 
-        FROM public.accounts 
-        WHERE id = NEW.account_id 
-          AND user_id = auth.uid()
+        SELECT profile_id INTO v_account_user
+        FROM public.accounts
+        WHERE id = NEW.account_id
+          AND profile_id = v_actor_user
           AND deleted_at IS NULL;
     END IF;
-    
+
     -- Validate transaction user
-    SELECT user_id INTO v_tx_user 
-    FROM public.transactions 
-    WHERE id = NEW.transaction_id 
-      AND user_id = auth.uid();
-    
+    SELECT profile_id INTO v_tx_user
+    FROM public.transactions
+    WHERE id = NEW.transaction_id
+      AND profile_id = v_actor_user;
+
     IF v_account_user IS NULL OR v_tx_user IS NULL THEN
         RAISE EXCEPTION 'Account or transaction not found or access denied';
     END IF;
 
     IF v_account_user <> v_tx_user THEN
-        RAISE EXCEPTION 'Transaction user_id (%) does not match account user_id (%)', v_tx_user, v_account_user;
+        RAISE EXCEPTION
+            'Transaction profile_id (%) does not match account profile_id (%)',
+            v_tx_user, v_account_user;
     END IF;
 
     RETURN NEW;
@@ -204,7 +207,11 @@ CREATE TRIGGER trg_tx_transfer_validate
 --   - Uses SECURITY DEFINER to ensure consistent behavior regardless of RLS
 -- =========================================
 CREATE OR REPLACE FUNCTION public.set_transaction_month()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER 
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
 BEGIN
     -- transaction_date is mandatory, but guard anyway
     IF NEW.transaction_date IS NULL THEN
@@ -215,10 +222,7 @@ BEGIN
     NEW.transaction_month := DATE_TRUNC('month', NEW.transaction_date)::DATE;
     RETURN NEW;
 END;
-$$
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_catalog;
+$$;
 
 CREATE TRIGGER trg_transactions_set_transaction_month
 BEFORE INSERT OR UPDATE ON transactions
@@ -244,7 +248,11 @@ EXECUTE FUNCTION public.set_transaction_month();
 --   - Uses SECURITY DEFINER to ensure consistent behavior regardless of RLS
 -- =========================================
 CREATE OR REPLACE FUNCTION public.set_type_amount_jsonb()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
 BEGIN
     NEW.type_amount_jsonb := jsonb_build_object(
         'type', NEW.type,
@@ -259,10 +267,7 @@ BEGIN
     );
     RETURN NEW;
 END;
-$$
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_catalog;
+$$;
 
 CREATE TRIGGER trg_transactions_set_jsonb
 BEFORE INSERT OR UPDATE ON transactions
@@ -286,16 +291,17 @@ EXECUTE FUNCTION public.set_type_amount_jsonb();
 --   - Uses SECURITY DEFINER to ensure consistent behavior regardless of RLS
 -- =========================================
 CREATE OR REPLACE FUNCTION public.set_is_recent()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
 BEGIN
     NEW.is_recent := NEW.transaction_date IS NOT NULL
         AND NEW.transaction_date >= (CURRENT_DATE - INTERVAL '30 days');
     RETURN NEW;
 END;
-$$
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_catalog;
+$$;
 
 CREATE TRIGGER trg_transactions_set_is_recent
 BEFORE INSERT OR UPDATE ON transactions
@@ -323,8 +329,9 @@ CREATE OR REPLACE FUNCTION public.refresh_is_recent()
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_catalog
+SET search_path = pg_catalog, public
 AS $$
+DECLARE
 BEGIN
   -- Recalculate only rows that might have changed
   UPDATE transactions
@@ -333,6 +340,7 @@ BEGIN
 END;
 $$;
 
+-- Schedule the refresh to run every day at midnight
 SELECT cron.schedule(
   'refresh-is-recent-daily',   -- unique job name
   '0 0 * * *',                 -- every day at 00:00
@@ -384,7 +392,7 @@ CREATE OR REPLACE FUNCTION public.apply_transaction_balance(
 RETURNS VOID
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     v_original_amount NUMERIC;
@@ -620,7 +628,7 @@ CREATE OR REPLACE FUNCTION public.apply_transaction_balance_trigger()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 BEGIN
     PERFORM public.apply_transaction_balance(TG_TABLE_NAME, NEW);
@@ -694,30 +702,23 @@ CREATE OR REPLACE FUNCTION validate_and_apply_exchange_rate()
 RETURNS TRIGGER 
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     v_account_currency VARCHAR(10);
     v_tx_currency VARCHAR(10);
     v_exchange_rate NUMERIC;
-    v_user_id UUID;
 BEGIN
     -- Skip processing if this is a soft delete
     IF NEW.deleted_at IS NOT NULL THEN
         RETURN NEW;
     END IF;
 
-    -- Determine user context
-    v_user_id := COALESCE(
-        NULLIF(current_setting('app.system_user_id', true), '')::uuid,
-        auth.uid()
-    );
-
     -- Get transaction original currency (source currency)
     SELECT original_currency INTO v_tx_currency 
     FROM public.transactions 
     WHERE id = NEW.transaction_id 
-      AND user_id = v_user_id
+      AND profile_id = NEW.profile_id
       AND deleted_at IS NULL;
 
     IF v_tx_currency IS NULL THEN
@@ -736,7 +737,7 @@ BEGIN
             SELECT currency INTO v_account_currency
             FROM public.accounts
             WHERE id = NEW.to_account
-              AND user_id = v_user_id
+              AND profile_id = NEW.profile_id
               AND deleted_at IS NULL;
 
             IF v_account_currency IS NULL THEN
@@ -752,7 +753,7 @@ BEGIN
             SELECT currency INTO v_account_currency
             FROM public.accounts
             WHERE id = NEW.disbursement_account_id
-              AND user_id = v_user_id
+              AND profile_id = NEW.profile_id
               AND deleted_at IS NULL;
 
             IF v_account_currency IS NULL THEN
@@ -768,7 +769,7 @@ BEGIN
             SELECT currency INTO v_account_currency
             FROM public.accounts
             WHERE id = NEW.receivable_account_id
-              AND user_id = v_user_id
+              AND profile_id = NEW.profile_id
               AND deleted_at IS NULL;
 
             IF v_account_currency IS NULL THEN
@@ -784,7 +785,7 @@ BEGIN
             SELECT currency INTO v_account_currency
             FROM public.accounts
             WHERE id = NEW.investment_account_id
-              AND user_id = v_user_id
+              AND profile_id = NEW.profile_id
               AND deleted_at IS NULL;
 
             IF v_account_currency IS NULL THEN
@@ -800,7 +801,7 @@ BEGIN
             SELECT currency INTO v_account_currency
             FROM public.accounts
             WHERE id = NEW.account_id
-              AND user_id = v_user_id
+              AND profile_id = NEW.profile_id
               AND deleted_at IS NULL;
 
             IF v_account_currency IS NULL THEN
@@ -865,12 +866,12 @@ CREATE TRIGGER trg_validate_exchange_transfer
 --   Typically used during transaction postings, rollbacks, or adjustments.
 --
 -- Behavior:
---   - Determines the account type (cash, bank, wallet, crypto, credit_card,
+--   - Determines the account type (cash, bank, wallet, credit_card,
 --     investment, loan, receivable)
 --   - Increments the appropriate field by the specified amount:
---       * balance for cash, bank, wallet, crypto
+--       * balance for cash, bank, wallet
 --       * current_balance for credit_card
---       * portfolio_value for investment
+--       * capital_investment for investment
 --       * outstanding_amount for loan
 --       * amount_due for receivable
 --   - Updates the updated_at timestamp for the affected account
@@ -897,7 +898,7 @@ CREATE OR REPLACE FUNCTION public.set_account_balance(
 RETURNS VOID
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_catalog
+SET search_path = pg_catalog, public
 AS $$
 BEGIN
     CASE p_acc_type
@@ -916,11 +917,6 @@ BEGIN
             SET balance = balance + p_amount, updated_at = NOW()
             WHERE account_id = p_account_id;
 
-        WHEN 'crypto' THEN
-            UPDATE public.crypto_accounts
-            SET balance = balance + p_amount, updated_at = NOW()
-            WHERE account_id = p_account_id;
-
         WHEN 'credit_card' THEN
             UPDATE public.credit_card_accounts
             SET current_balance = current_balance + p_amount, updated_at = NOW()
@@ -928,7 +924,7 @@ BEGIN
 
         WHEN 'investment' THEN
             UPDATE public.investment_accounts
-            SET portfolio_value = portfolio_value + p_amount, updated_at = NOW()
+            SET capital_investment = capital_investment + p_amount, updated_at = NOW()
             WHERE account_id = p_account_id;
 
         WHEN 'loan' THEN
@@ -974,7 +970,7 @@ CREATE OR REPLACE FUNCTION public.validate_income_account()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     acct_type account_type;
@@ -983,7 +979,7 @@ BEGIN
     FROM public.accounts
     WHERE id = NEW.account_id;
 
-    IF acct_type NOT IN ('cash', 'bank', 'wallet', 'crypto') THEN
+    IF acct_type NOT IN ('cash', 'bank', 'wallet') THEN
         RAISE EXCEPTION 'Invalid account type % for income transaction', acct_type;
     END IF;
 
@@ -1023,7 +1019,7 @@ CREATE OR REPLACE FUNCTION public.validate_expense_account()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     acct_type account_type;
@@ -1032,7 +1028,7 @@ BEGIN
     FROM public.accounts
     WHERE id = NEW.account_id;
 
-    IF acct_type NOT IN ('cash', 'bank', 'wallet', 'credit_card', 'crypto', 'investment') THEN
+    IF acct_type NOT IN ('cash', 'bank', 'wallet', 'credit_card') THEN
         RAISE EXCEPTION 'Invalid account type % for expense transaction', acct_type;
     END IF;
 
@@ -1055,7 +1051,7 @@ EXECUTE FUNCTION public.validate_expense_account();
 --   - Trigger fires BEFORE INSERT or UPDATE on transactions_investment
 --   - Retrieves the account type from the accounts table for the account_id specified in the transaction
 --   - Checks that the account type is one of the allowed types for investment transactions:
---       * 'investment', 'bank', 'crypto', 'wallet'
+--       * 'investment', 'bank', 'wallet'
 --   - Raises an exception if the account type is invalid, preventing the transaction from being saved
 --
 -- Parameters:
@@ -1072,34 +1068,41 @@ CREATE OR REPLACE FUNCTION public.validate_investment_account()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     acct_type account_type;
     funding_type account_type;
+    receiving_type account_type;
 BEGIN
-    -- Main investment account check
+    -- Check investment_account_id (Must be of type 'investment)
     SELECT type INTO acct_type
     FROM public.accounts
     WHERE id = NEW.investment_account_id;
 
     IF acct_type NOT IN ('investment') THEN
-        RAISE EXCEPTION 'Invalid account type % for investment transaction', acct_type;
+        RAISE EXCEPTION 'Invalid account type % for investment_account_id', acct_type;
     END IF;
 
-    -- Funding account check
+    -- Check funding_account_id (Must be one of: cash, bank, wallet, credit_card, loan)
     IF NEW.funding_account_id IS NOT NULL THEN
         SELECT type INTO funding_type
         FROM public.accounts
         WHERE id = NEW.funding_account_id;
 
-        IF funding_type NOT IN ('cash', 'bank', 'wallet', 'crypto') THEN
-            RAISE EXCEPTION 'Invalid funding account type % for investment transaction', funding_type;
+        IF funding_type NOT IN ('cash', 'bank', 'wallet', 'credit_card') THEN
+            RAISE EXCEPTION 'Invalid account type % for funding_account_id', funding_type;
         END IF;
+    END IF;
 
-        -- Explicit same-account prevention
-        IF NEW.funding_account_id = NEW.investment_account_id THEN
-            RAISE EXCEPTION 'Funding and investment accounts cannot be the same';
+    -- Check receiving_account_id (Must be one of: cash, bank, wallet)
+    IF NEW.receiving_account_id IS NOT NULL THEN
+        SELECT type INTO receiving_type
+        FROM public.accounts
+        WHERE id = NEW.receiving_account_id;
+
+        IF receiving_type NOT IN ('cash', 'bank', 'wallet') THEN
+            RAISE EXCEPTION 'Invalid account type % for receiving_account_id', receiving_type;
         END IF;
     END IF;
 
@@ -1107,6 +1110,7 @@ BEGIN
 END;
 $$;
 
+-- Trigger
 CREATE TRIGGER trg_validate_investment_account
 BEFORE INSERT OR UPDATE ON public.transactions_investment
 FOR EACH ROW
@@ -1139,7 +1143,7 @@ CREATE OR REPLACE FUNCTION public.validate_borrow_account()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     acct_type account_type;
@@ -1160,7 +1164,7 @@ BEGIN
         FROM public.accounts
         WHERE id = NEW.disbursement_account_id;
 
-        IF disbursement_type NOT IN ('cash', 'bank', 'wallet', 'crypto') THEN
+        IF disbursement_type NOT IN ('cash', 'bank', 'wallet') THEN
             RAISE EXCEPTION 'Invalid disbursement account type % for borrow transaction', disbursement_type;
         END IF;
 
@@ -1206,7 +1210,7 @@ CREATE OR REPLACE FUNCTION public.validate_lend_account()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     acct_type account_type;
@@ -1227,7 +1231,7 @@ BEGIN
         FROM public.accounts
         WHERE id = NEW.funding_account_id;
 
-        IF funding_type NOT IN ('cash', 'bank', 'wallet', 'crypto') THEN
+        IF funding_type NOT IN ('cash', 'bank', 'wallet', 'credit_card') THEN
             RAISE EXCEPTION 'Invalid funding account type % for lend transaction', funding_type;
         END IF;
 
@@ -1273,38 +1277,41 @@ CREATE OR REPLACE FUNCTION public.validate_transfer_accounts()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
-    from_type account_type;
-    to_type account_type;
+    from_type finance.account_type;
+    to_type finance.account_type;
 BEGIN
+    -- Fetch account types
     SELECT type INTO from_type
     FROM public.accounts
     WHERE id = NEW.from_account;
-
+    
     SELECT type INTO to_type
     FROM public.accounts
     WHERE id = NEW.to_account;
 
+    -- Rule 1: source and destination cannot be the same
     IF NEW.from_account = NEW.to_account THEN
         RAISE EXCEPTION 'Transfer cannot have the same source and destination account';
     END IF;
 
-    -- Prevent transfers involving investment accounts
-    IF from_type = 'investment' OR to_type = 'investment' THEN
-        RAISE EXCEPTION 'Transfers cannot be made from or to investment accounts. Use invest/divest instead.';
+    -- Outgoing flows from investment accounts (e.g., withdraw to cash/bank/wallet)
+    IF from_type = 'investment' AND NOT (to_type IN ('cash','bank','wallet')) THEN
+        RAISE EXCEPTION 'Investment account can only transfer out to cash, bank, or wallet accounts';
     END IF;
 
-    -- Optionally restrict (example rule shown in comments)
-    -- IF from_type = 'receivable' AND to_type = 'receivable' THEN
-    --     RAISE EXCEPTION 'Invalid receivable to receivable transfer';
-    -- END IF;
+     -- Incoming flows to investment accounts (e.g., funding from cash/bank/wallet/credit_card/loan)
+    IF to_type = 'investment' AND NOT (from_type IN ('cash','bank','wallet','credit_card','loan','receivable')) THEN
+        RAISE EXCEPTION 'Investment account can only receive funds from cash, bank, wallet, credit_card, loan, or receivable accounts';
+    END IF;
 
     RETURN NEW;
 END;
 $$;
 
+-- Trigger
 CREATE TRIGGER trg_validate_transfer_accounts
 BEFORE INSERT OR UPDATE ON public.transactions_transfer
 FOR EACH ROW
@@ -1334,7 +1341,7 @@ CREATE OR REPLACE FUNCTION public.validate_adjustment_account()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 BEGIN
     -- Allow any account type (no restriction)
@@ -1356,7 +1363,7 @@ EXECUTE FUNCTION public.validate_adjustment_account();
 --   scheduling parameters.
 --
 -- Behavior:
---   - Auto-populates action_by with the current authenticated user or the affected user if not provided
+--   - Auto-populates updated_by with the current authenticated user or the affected user if not provided
 --   - Validates that the template transaction exists, belongs to the user, is not deleted, and passes RLS checks
 --   - Ensures the recurrence interval is positive
 --   - Sets next_occurrence to start_date if not explicitly provided
@@ -1377,12 +1384,20 @@ CREATE OR REPLACE FUNCTION public.setup_recurring_transaction()
 RETURNS TRIGGER 
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_catalog
+SET search_path = pg_catalog, public, util
 AS $$
+DECLARE
+    v_auth_uid UUID := auth.uid();
 BEGIN
-    -- 1. Auto-populate action_by if not provided
-    IF NEW.action_by IS NULL THEN
-        NEW.action_by := COALESCE(auth.uid(), NEW.user_id);
+    -- 1. Auto-populate updated_by if not provided
+    IF NEW.updated_by IS NULL THEN
+        IF v_auth_uid IS NOT NULL THEN
+            -- User-driven creation
+            NEW.updated_by := util.build_actor_internal('user', v_auth_uid);
+        ELSE
+            -- System-driven creation (cron / internal job)
+            NEW.updated_by := util.build_actor_internal('system');
+        END IF;
     END IF;
 
     -- 2. Validate template transaction
@@ -1390,7 +1405,7 @@ BEGIN
         SELECT 1 
         FROM transactions 
         WHERE id = NEW.transaction_template_id 
-          AND user_id = NEW.user_id
+          AND profile_id = NEW.profile_id
           AND deleted_at IS NULL
           AND transaction_date IS NOT NULL
           AND is_recurring = TRUE
@@ -1426,7 +1441,7 @@ $$;
 
 -- Trigger
 CREATE TRIGGER trg_setup_recurring
-    BEFORE INSERT ON transactions_recurring
+    BEFORE INSERT OR UPDATE ON transactions_recurring
     FOR EACH ROW EXECUTE FUNCTION public.setup_recurring_transaction();
 
 -- =========================================
@@ -1465,7 +1480,7 @@ CREATE OR REPLACE FUNCTION public.generate_transaction_from_template(
 ) RETURNS UUID
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_catalog
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     rec RECORD;
@@ -1500,7 +1515,7 @@ BEGIN
     -- 3. Insert new transaction (base), inheriting all monetary details including fees.
     --    The new transaction is non-recurring (is_recurring = FALSE).
     INSERT INTO transactions (
-        user_id,
+        profile_id,
         type,
         transaction_date,
         original_amount,
@@ -1516,7 +1531,7 @@ BEGIN
         updated_at
     )
     VALUES (
-        template_tx.user_id,
+        template_tx.profile_id,
         template_tx.type,
         template_tx.transaction_date,
         template_tx.original_amount,
@@ -1628,7 +1643,7 @@ CREATE OR REPLACE FUNCTION public.process_recurring_transactions()
 RETURNS TABLE(processed_count INT, new_transaction_ids UUID[])
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_catalog
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     rec RECORD;
@@ -1670,7 +1685,7 @@ $$;
 --   - Collects the count of processed recurring transactions and their IDs.
 --   - Builds a summary message describing the processing outcome.
 --   - Inserts an audit log entry in the audit_logs table with:
---       * user_id and action_by set to the system user ID
+--       * profile_id and updated_by set to the system user ID
 --       * table_name set to 'system'
 --       * action set to 'RECURRING_PROCESSING'
 --       * new_data containing processed_count, new_transaction_ids, and timestamp.
@@ -1699,12 +1714,12 @@ DECLARE
     result_record RECORD;
     processing_result TEXT;
 BEGIN
-    PERFORM set_config('app.system_user_id', '00000000-0000-0000-0000-000000000000', true);
     -- Process all due recurring transactions
-    SELECT processed_count, new_transaction_ids INTO result_record 
+    SELECT processed_count, new_transaction_ids
+    INTO result_record
     FROM public.process_recurring_transactions();
 
-    -- Build log message
+    -- Build a summary message
     processing_result := format(
         'Processed %s recurring transactions at %s. New transaction IDs: %s',
         COALESCE(result_record.processed_count, 0),
@@ -1712,32 +1727,11 @@ BEGIN
         COALESCE(array_to_string(result_record.new_transaction_ids, ', '), 'none')
     );
 
-    -- Log the processing result in audit logs
-    INSERT INTO public.audit_logs(
-        user_id,
-        action_by,
-        table_name,
-        record_id,
-        action,
-        new_data
-    )
-    VALUES (
-        current_setting('app.system_user_id')::uuid, -- dedicated system user
-        current_setting('app.system_user_id')::uuid, -- same system user
-        'system',
-        gen_random_uuid(),
-        'RECURRING_PROCESSING',
-        jsonb_build_object(
-            'processed_count', COALESCE(result_record.processed_count, 0),
-            'new_transaction_ids', result_record.new_transaction_ids,
-            'processed_at', NOW()
-        )
-    );
     RETURN processing_result;
 END;
 $$;
 
--- Note: Uncomment the following line if pg_cron extension is available
+-- Schedule the recurring processing to run every day at midnight
 SELECT cron.schedule('process-recurring', '0 0 * * *', 'SELECT schedule_recurring_processing();');
 
 -- =========================================
@@ -1778,7 +1772,7 @@ CREATE OR REPLACE FUNCTION public.process_soft_delete_transaction()
 RETURNS TRIGGER 
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_catalog
+SET search_path = pg_catalog, public
 AS $$
 BEGIN
     -- Only process if this is a soft delete (deleted_at being set)
@@ -1890,7 +1884,7 @@ CREATE OR REPLACE FUNCTION public.reverse_transaction_balance(
 RETURNS VOID
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_catalog
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     v_original_amount NUMERIC;
@@ -2200,7 +2194,7 @@ CREATE OR REPLACE FUNCTION public.prevent_hard_delete_if_active_details()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_catalog
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     active_count INT;
@@ -2252,16 +2246,10 @@ EXECUTE FUNCTION prevent_hard_delete_if_active_details();
 -- =========================================
 -- GRANT PERMISSIONS FOR RLS FUNCTIONS
 -- =========================================
-GRANT EXECUTE ON FUNCTION validate_transaction_user() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.apply_transaction_balance(TEXT, RECORD) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.apply_transaction_balance_trigger() TO authenticated;
-GRANT EXECUTE ON FUNCTION process_soft_delete_transaction() TO authenticated;
-GRANT EXECUTE ON FUNCTION setup_recurring_transaction() TO authenticated;
-GRANT EXECUTE ON FUNCTION validate_and_apply_exchange_rate() TO authenticated;
 GRANT EXECUTE ON FUNCTION process_recurring_transactions() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.generate_transaction_from_template(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION schedule_recurring_processing() TO authenticated;
-GRANT EXECUTE ON FUNCTION public.prevent_hard_delete_if_active_details() TO authenticated;
 
 -- =========================================
 -- COMMENTS AND DOCUMENTATION

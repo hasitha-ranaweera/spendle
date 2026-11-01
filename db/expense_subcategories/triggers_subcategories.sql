@@ -26,7 +26,7 @@ CREATE OR REPLACE FUNCTION cleanup_expense_subcategories()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     v_current_user UUID;
@@ -38,8 +38,8 @@ BEGIN
         -- Only allow if current user is owner of category or admin
         IF EXISTS (SELECT 1 FROM expense_categories ec
                    WHERE ec.id = OLD.id
-                     AND ec.user_id = v_current_user)
-           OR public.check_admin_permissions() THEN
+                     AND ec.profile_id = v_current_user)
+           OR public.check_admin_permissions_internal() THEN
 
             -- Soft delete all subcategories
             UPDATE public.expense_subcategories

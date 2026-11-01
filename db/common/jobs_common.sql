@@ -42,21 +42,16 @@ DECLARE
     v_cutoff_date TIMESTAMPTZ;
     -- List of all tables with soft-delete support
     v_tables_to_clean TEXT[] := ARRAY[
-        -- Transactions and related
-        'finance.transactions_recurring', 'finance.transactions_income',
-        'finance.transactions_expense', 'finance.transactions_investment',
-        'finance.transactions_borrow', 'finance.transactions_lend',
-        'finance.transactions_transfer', 'finance.transactions_adjustment',
+        'finance.transactions_recurring',
+        'finance.investment_holdings',
         'finance.transactions',
-        -- Accounts and specialized accounts
-        'finance.cash_accounts', 'finance.bank_accounts',
-        'finance.credit_card_accounts', 'finance.loan_accounts',
-        'finance.investment_accounts', 'finance.wallet_accounts',
-        'finance.receivable_accounts', 'finance.accounts', 
-        -- Categories and sources
-        'finance.expense_subcategories', 'finance.expense_categories',
-        'finance.income_sources', 'finance.counterparties',
-        'finance.investment_assets', 'finance.exchange_rates'
+        'finance.expense_subcategories',
+        'finance.expense_categories',
+        'finance.income_sources',
+        'finance.investment_assets',
+        'finance.exchange_rates',
+        'finance.counterparties',
+        'finance.accounts'
     ];
 
     v_table TEXT;

@@ -24,8 +24,8 @@
 CREATE OR REPLACE FUNCTION prevent_invalid_income_source_hard_delete()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY INVOKER
-SET search_path = public, pg_temp
+SECURITY DEFINER
+SET search_path = pg_catalog, public
 AS $$
 BEGIN
   -- Block hard delete if income source has related transactions

@@ -19,14 +19,20 @@
 CREATE OR REPLACE FUNCTION prevent_invalid_counterparty_hard_delete()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY INVOKER
-SET search_path = public, pg_temp
+SECURITY DEFINER
+SET search_path = pg_catalog, public
 AS $$
 BEGIN
-  -- If counterparty has related borrow or lend transactions → forbid hard delete
-  IF EXISTS (SELECT 1 FROM public.transactions_borrow WHERE counterparty_id = OLD.id)
-     OR EXISTS (SELECT 1 FROM public.transactions_lend WHERE counterparty_id = OLD.id) THEN
-    RAISE EXCEPTION 'Counterparty % has related transactions and can only be soft-deleted', OLD.id
+  -- Prevent hard delete if counterparty has related loan or receivable accounts
+  IF EXISTS (
+       SELECT 1 FROM public.loan_accounts WHERE counterparty_id = OLD.id
+     )
+     OR EXISTS (
+       SELECT 1 FROM public.receivable_accounts WHERE counterparty_id = OLD.id
+     ) THEN
+    RAISE EXCEPTION
+      'Counterparty % has related accounts and can only be soft-deleted',
+      OLD.id
       USING ERRCODE = '45000';
   END IF;
 

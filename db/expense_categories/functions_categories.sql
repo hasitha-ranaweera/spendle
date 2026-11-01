@@ -29,10 +29,20 @@ SECURITY INVOKER  -- relies on RLS
 SET search_path = public, pg_temp
 AS $$
 DECLARE
+v_profile_id UUID;
     v_category_id UUID;
 BEGIN
-    INSERT INTO public.expense_categories (user_id, name)
-    VALUES (auth.uid(), p_name)
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+    
+    INSERT INTO public.expense_categories (profile_id, name)
+    VALUES (v_profile_id, p_name)
     RETURNING id INTO v_category_id;
 
     -- audit handled by AFTER INSERT trigger
@@ -176,12 +186,18 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
+    v_profile_id UUID;
     v_rows INT;
     v_subcategory_count INT;
-    v_user_id UUID;
 BEGIN
-    -- Get current user
-    v_user_id := auth.uid();
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
 
     -- Ownership / admin check
     IF NOT (
@@ -189,10 +205,10 @@ BEGIN
             SELECT 1
             FROM expense_categories ec
             WHERE ec.id = p_category_id
-              AND ec.user_id = v_user_id
+              AND ec.profile_id = v_profile_id
               AND ec.deleted_at IS NULL
         )
-        OR public.check_admin_permissions()
+        OR public.check_admin_permissions_internal()
     ) THEN
         RAISE EXCEPTION 'Permission denied: cannot delete this expense category'
             USING ERRCODE = '42501';
@@ -241,7 +257,7 @@ $$;
 --
 -- Notes:
 --   - SECURITY DEFINER is used to allow admin-only deletion
---   - Admin privileges are verified using check_admin_permissions()
+--   - Admin privileges are verified using check_admin_permissions_internal()
 --   - Sets app.hard_delete flag ON to enable triggers or logic that
 --     depend on hard delete mode, and resets it OFF afterwards
 --   - Only soft-deleted subcategories and categories (deleted_at IS NOT NULL)
@@ -260,7 +276,7 @@ DECLARE
     v_deleted_count INT;
 BEGIN
     -- Check admin
-    IF NOT public.check_admin_permissions() THEN
+    IF NOT public.check_admin_permissions_internal() THEN
         RAISE EXCEPTION 'Only admins can hard delete expense categories'
             USING ERRCODE = '42501';
     END IF;

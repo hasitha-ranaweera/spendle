@@ -30,10 +30,21 @@ SECURITY INVOKER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
+    v_profile_id UUID;
     v_counterparty_id UUID;
 BEGIN
-    INSERT INTO counterparties (user_id, name, type)
-    VALUES (auth.uid(), p_name, p_type)
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+    END IF;
+
+    INSERT INTO counterparties (profile_id, name, type)
+    VALUES (v_profile_id, p_name, p_type)
     RETURNING id INTO v_counterparty_id;
 
     -- audit handled by AFTER INSERT trigger
@@ -149,7 +160,7 @@ $$;
 --   - SECURITY DEFINER is used to allow the function to bypass RLS for
 --     permission checking while still enforcing ownership/admin validation.
 --   - Ownership is validated against auth.uid() and admin status is checked
---     via public.check_admin_permissions().
+--     via public.check_admin_permissions_internal().
 --   - Actual soft delete is enforced by the BEFORE DELETE trigger on
 --     the counterparties table.
 CREATE OR REPLACE FUNCTION public.soft_delete_counterparty(
@@ -161,10 +172,17 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-    v_user_id UUID;
+    v_profile_id UUID;
     v_exists BOOLEAN;
 BEGIN
-    v_user_id := auth.uid();
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
 
     -- Ownership / admin check
     IF NOT (
@@ -172,10 +190,10 @@ BEGIN
             SELECT 1
             FROM counterparties c
             WHERE c.id = p_counterparty_id
-              AND c.user_id = v_user_id
+              AND c.profile_id = v_profile_id
               AND c.deleted_at IS NULL
         )
-        OR public.check_admin_permissions()
+        OR public.check_admin_permissions_internal()
     ) THEN
         RAISE EXCEPTION 'Permission denied: cannot delete this counterparty'
             USING ERRCODE = '42501';
@@ -211,7 +229,7 @@ $$;
 --
 -- Notes:
 --   - SECURITY DEFINER is used to allow admin-only deletion
---   - Admin privileges are verified using check_admin_permissions()
+--   - Admin privileges are verified using check_admin_permissions_internal()
 --   - Sets app.hard_delete flag ON to bypass soft delete enforcement
 --   - Only counterparties with deleted_at IS NOT NULL can be deleted
 --   - Raises an exception if no matching soft-deleted counterparty is found
@@ -228,7 +246,7 @@ DECLARE
     v_deleted_count INT;
 BEGIN
     -- Check admin
-    IF NOT public.check_admin_permissions() THEN
+    IF NOT public.check_admin_permissions_internal() THEN
         RAISE EXCEPTION 'Only admins can hard delete counterparties'
             USING ERRCODE = '42501';
     END IF;

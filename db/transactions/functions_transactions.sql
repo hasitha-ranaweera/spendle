@@ -53,17 +53,21 @@ VOLATILE
 AS $$
 DECLARE
     v_transaction_id UUID;
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_account_currency VARCHAR;
     v_exchange_rate NUMERIC;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
-    v_is_admin := public.check_admin_permissions();
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     -- === STEP 2: Validate transaction inputs ===
     IF p_amount IS NULL OR p_amount <= 0 THEN
@@ -103,7 +107,7 @@ BEGIN
     INTO v_account_currency
     FROM accounts
     WHERE id = p_account_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF v_account_currency IS NULL THEN
@@ -128,7 +132,7 @@ BEGIN
         SELECT 1
         FROM income_sources
         WHERE id = p_source_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL
     ) THEN
         RAISE EXCEPTION 'Income source not found, deleted, or not accessible';
@@ -136,7 +140,7 @@ BEGIN
 
     -- === STEP 6: Create base transaction ===
     INSERT INTO transactions (
-        user_id,
+        profile_id,
         type,
         transaction_date,
         original_amount,
@@ -151,7 +155,7 @@ BEGIN
         updated_at
     )
     VALUES (
-        v_user_id,
+        v_profile_id,
         'income',
         p_transaction_date,
         p_amount,
@@ -247,17 +251,21 @@ VOLATILE
 AS $$
 DECLARE
     v_transaction_id UUID;
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_account_currency VARCHAR;
     v_exchange_rate NUMERIC;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
-    v_is_admin := public.check_admin_permissions();
+    --- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     -- === STEP 2: Validate inputs ===
     IF p_account_id IS NULL THEN
@@ -310,7 +318,7 @@ BEGIN
     INTO v_account_currency
     FROM accounts
     WHERE id = p_account_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF v_account_currency IS NULL THEN
@@ -333,7 +341,7 @@ BEGIN
             FROM expense_subcategories s
             JOIN expense_categories c ON c.id = s.category_id
             WHERE s.id = p_sub_category_id
-              AND (c.user_id = v_user_id OR v_is_admin)
+              AND (c.profile_id = v_profile_id OR v_is_admin)
               AND s.deleted_at IS NULL
               AND c.deleted_at IS NULL
         ) THEN
@@ -343,7 +351,7 @@ BEGIN
 
     -- === STEP 6: Create base transaction ===
     INSERT INTO transactions (
-        user_id,
+        profile_id,
         type,
         transaction_date,
         original_amount,
@@ -358,7 +366,7 @@ BEGIN
         updated_at
     )
     VALUES (
-        v_user_id,
+        v_profile_id,
         'expense',
         p_transaction_date,
         p_amount,
@@ -453,17 +461,21 @@ VOLATILE
 AS $$
 DECLARE
     v_transaction_id UUID;
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_account_currency VARCHAR;
     v_exchange_rate NUMERIC;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
-    v_is_admin := public.check_admin_permissions();
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     -- === STEP 2: Validate transaction inputs ===
     IF p_account_id IS NULL THEN
@@ -503,7 +515,7 @@ BEGIN
     INTO v_account_currency
     FROM accounts
     WHERE id = p_account_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF v_account_currency IS NULL THEN
@@ -521,7 +533,7 @@ BEGIN
 
     -- === STEP 5: Create base transaction ===
     INSERT INTO transactions (
-        user_id,
+        profile_id,
         type,
         transaction_date,
         original_amount,
@@ -536,7 +548,7 @@ BEGIN
         updated_at
     )
     VALUES (
-        v_user_id,
+        v_profile_id,
         'adjustment',
         p_transaction_date,
         p_amount,
@@ -639,19 +651,23 @@ VOLATILE
 AS $$
 DECLARE
     v_transaction_id UUID;
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_funding_account_currency VARCHAR;
     v_investment_account_currency VARCHAR;
     v_exchange_rate NUMERIC;
     v_converted_amount DECIMAL;
 BEGIN
-    -- === STEP 1: Validate authenticated user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found.';
-    END IF;
-    v_is_admin := public.check_admin_permissions();
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     -- === STEP 2: Validate input parameters ===
     IF p_funding_account_id IS NULL THEN
@@ -724,7 +740,7 @@ BEGIN
     INTO v_funding_account_currency
     FROM accounts
     WHERE id = p_funding_account_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF v_funding_account_currency IS NULL THEN
@@ -736,7 +752,7 @@ BEGIN
     INTO v_investment_account_currency
     FROM accounts
     WHERE id = p_investment_account_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF v_investment_account_currency IS NULL THEN
@@ -761,7 +777,7 @@ BEGIN
 
     -- === STEP 7: Insert base transaction ===
     INSERT INTO transactions (
-        user_id,
+        profile_id,
         type,
         transaction_date,
         original_amount,
@@ -776,7 +792,7 @@ BEGIN
         updated_at
     )
     VALUES (
-        v_user_id,
+        v_profile_id,
         'investment',
         p_transaction_date,
         p_amount,
@@ -881,19 +897,23 @@ VOLATILE
 AS $$
 DECLARE
     v_transaction_id UUID;
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_loan_account_currency VARCHAR;
     v_disbursement_account_currency VARCHAR;
     v_exchange_rate NUMERIC;
     v_converted_amount DECIMAL;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
-    v_is_admin := public.check_admin_permissions();
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     -- === STEP 2: Validate account IDs ===
     IF p_loan_account_id IS NULL THEN
@@ -934,7 +954,7 @@ BEGIN
     INTO v_loan_account_currency 
     FROM accounts 
     WHERE id = p_loan_account_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF v_loan_account_currency IS NULL THEN
@@ -946,7 +966,7 @@ BEGIN
     INTO v_disbursement_account_currency 
     FROM accounts 
     WHERE id = p_disbursement_account_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF v_disbursement_account_currency IS NULL THEN
@@ -971,7 +991,7 @@ BEGIN
 
     -- === STEP 9: Create base transaction ===
     INSERT INTO transactions (
-        user_id,
+        profile_id,
         type,
         transaction_date,
         original_amount,
@@ -986,7 +1006,7 @@ BEGIN
         updated_at
     )
     VALUES (
-        v_user_id,
+        v_profile_id,
         'borrow',
         p_transaction_date,
         p_amount,
@@ -1092,20 +1112,23 @@ VOLATILE
 AS $$
 DECLARE
     v_transaction_id UUID;
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_receivable_account_currency VARCHAR;
     v_funding_account_currency VARCHAR;
     v_exchange_rate NUMERIC;
     v_converted_amount DECIMAL;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
 
-    v_is_admin := public.check_admin_permissions();
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     -- === STEP 2: Validate account IDs ===
     IF p_receivable_account_id IS NULL THEN
@@ -1139,7 +1162,7 @@ BEGIN
         SELECT 1
         FROM counterparties
         WHERE id = p_counterparty_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL
     ) THEN
         RAISE EXCEPTION 'Counterparty not found, deleted, or not accessible';
@@ -1168,7 +1191,7 @@ BEGIN
     INTO v_receivable_account_currency
     FROM accounts
     WHERE id = p_receivable_account_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF v_receivable_account_currency IS NULL THEN
@@ -1180,7 +1203,7 @@ BEGIN
     INTO v_funding_account_currency
     FROM accounts
     WHERE id = p_funding_account_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF v_funding_account_currency IS NULL THEN
@@ -1205,7 +1228,7 @@ BEGIN
 
     -- === STEP 10: Insert base transaction ===
     INSERT INTO transactions (
-        user_id,
+        profile_id,
         type,
         transaction_date,
         original_amount,
@@ -1220,7 +1243,7 @@ BEGIN
         updated_at
     )
     VALUES (
-        v_user_id,
+        v_profile_id,
         'lend',
         p_transaction_date,
         p_amount,
@@ -1332,20 +1355,23 @@ VOLATILE
 AS $$
 DECLARE
     v_transaction_id UUID;
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_from_account_currency VARCHAR;
     v_to_account_currency VARCHAR;
     v_exchange_rate NUMERIC;
     v_converted_amount DECIMAL;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
 
-    v_is_admin := public.check_admin_permissions();
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     -- === STEP 2: Validate accounts ===
     IF p_from_account IS NULL THEN
@@ -1399,7 +1425,7 @@ BEGIN
     INTO v_from_account_currency
     FROM accounts
     WHERE id = p_from_account
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF v_from_account_currency IS NULL THEN
@@ -1411,7 +1437,7 @@ BEGIN
     INTO v_to_account_currency
     FROM accounts
     WHERE id = p_to_account
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF v_to_account_currency IS NULL THEN
@@ -1436,7 +1462,7 @@ BEGIN
 
     -- === STEP 10: Insert base transaction ===
     INSERT INTO transactions (
-        user_id,
+        profile_id,
         type,
         transaction_date,
         original_amount,
@@ -1451,7 +1477,7 @@ BEGIN
         updated_at
     )
     VALUES (
-        v_user_id,
+        v_profile_id,
         'transfer',
         p_transaction_date,
         p_amount,
@@ -1555,7 +1581,7 @@ SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
 DECLARE
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_existing RECORD;
     v_account_currency VARCHAR;
@@ -1566,13 +1592,16 @@ DECLARE
     v_result JSON;
     v_balance_changed BOOLEAN := FALSE;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
 
-    v_is_admin := public.check_admin_permissions();
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     IF p_transaction_id IS NULL THEN
         RAISE EXCEPTION 'Transaction ID is required';
@@ -1584,7 +1613,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_income i ON i.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -1625,7 +1654,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_account_currency
         FROM accounts
         WHERE id = p_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_account_currency IS NULL THEN
             RAISE EXCEPTION 'New account not found, deleted, or not owned by user';
@@ -1634,7 +1663,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_account_currency
         FROM accounts
         WHERE id = v_existing.account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_account_currency IS NULL THEN
             RAISE EXCEPTION 'Account not found, deleted, or not owned by user';
@@ -1651,7 +1680,7 @@ BEGIN
             SELECT 1
             FROM income_sources
             WHERE id = p_source_id
-              AND (user_id = v_user_id OR v_is_admin)
+              AND (profile_id = v_profile_id OR v_is_admin)
               AND deleted_at IS NULL
         ) THEN
             RAISE EXCEPTION 'Income source not found, deleted, or not owned by user';
@@ -1699,7 +1728,7 @@ BEGIN
         notes              = COALESCE(p_notes, v_existing.notes),
         updated_at         = NOW()
     WHERE id = p_transaction_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -1738,7 +1767,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_income i ON i.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     RETURN v_result;
@@ -1813,7 +1842,7 @@ SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
 DECLARE
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_existing RECORD;
     v_account_currency VARCHAR;
@@ -1824,13 +1853,16 @@ DECLARE
     v_result JSON;
     v_balance_changed BOOLEAN := FALSE;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
 
-    v_is_admin := public.check_admin_permissions();
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     IF p_transaction_id IS NULL THEN
         RAISE EXCEPTION 'Transaction ID is required';
@@ -1842,7 +1874,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_expense e ON e.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -1885,7 +1917,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_account_currency
         FROM accounts
         WHERE id = p_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_account_currency IS NULL THEN
             RAISE EXCEPTION 'New account not found, deleted, or not owned by user';
@@ -1894,7 +1926,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_account_currency
         FROM accounts
         WHERE id = v_existing.account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_account_currency IS NULL THEN
             RAISE EXCEPTION 'Account not found, deleted, or not owned by user';
@@ -1912,7 +1944,7 @@ BEGIN
             FROM expense_subcategories s
             JOIN expense_categories c ON c.id = s.category_id
             WHERE s.id = p_sub_category_id
-              AND (c.user_id = v_user_id OR v_is_admin)
+              AND (c.profile_id = v_profile_id OR v_is_admin)
               AND s.deleted_at IS NULL
               AND c.deleted_at IS NULL
         ) THEN
@@ -1974,7 +2006,7 @@ BEGIN
         notes              = COALESCE(p_notes, v_existing.notes),
         updated_at         = NOW()
     WHERE id = p_transaction_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -2014,7 +2046,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_expense e ON e.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     RETURN v_result;
@@ -2084,7 +2116,7 @@ SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
 DECLARE
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_existing RECORD;
     v_account_currency VARCHAR;
@@ -2095,13 +2127,16 @@ DECLARE
     v_result JSON;
     v_balance_changed BOOLEAN := FALSE;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
 
-    v_is_admin := public.check_admin_permissions();
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     IF p_transaction_id IS NULL THEN
         RAISE EXCEPTION 'Transaction ID is required';
@@ -2113,7 +2148,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_adjustment a ON a.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -2155,7 +2190,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_account_currency
         FROM accounts
         WHERE id = p_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_account_currency IS NULL THEN
             RAISE EXCEPTION 'New account not found or access denied';
@@ -2164,7 +2199,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_account_currency
         FROM accounts
         WHERE id = v_existing.account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_account_currency IS NULL THEN
             RAISE EXCEPTION 'Account not found or access denied';
@@ -2212,7 +2247,7 @@ BEGIN
         notes              = COALESCE(p_notes, v_existing.notes),
         updated_at         = NOW()
     WHERE id = p_transaction_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -2250,7 +2285,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_adjustment a ON a.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     RETURN v_result;
@@ -2330,7 +2365,7 @@ SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
 DECLARE
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_existing RECORD;
     v_funding_currency VARCHAR;
@@ -2342,13 +2377,16 @@ DECLARE
     v_result JSON;
     v_balance_changed BOOLEAN := FALSE;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
 
-    v_is_admin := public.check_admin_permissions();
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     -- === STEP 2: Fetch existing transaction ===
     SELECT t.*, i.funding_account_id, i.investment_account_id
@@ -2356,7 +2394,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_investment i ON i.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -2422,7 +2460,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_funding_currency
         FROM accounts
         WHERE id = p_funding_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_funding_currency IS NULL THEN
             RAISE EXCEPTION 'New funding account not found or access denied';
@@ -2431,7 +2469,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_funding_currency
         FROM accounts
         WHERE id = v_existing.funding_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_funding_currency IS NULL THEN
             RAISE EXCEPTION 'Funding account not found or access denied';
@@ -2443,7 +2481,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_investment_currency
         FROM accounts
         WHERE id = p_investment_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_investment_currency IS NULL THEN
             RAISE EXCEPTION 'New investment account not found or access denied';
@@ -2452,7 +2490,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_investment_currency
         FROM accounts
         WHERE id = v_existing.investment_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_investment_currency IS NULL THEN
             RAISE EXCEPTION 'Investment account not found or access denied';
@@ -2501,7 +2539,7 @@ BEGIN
         notes              = COALESCE(p_notes, v_existing.notes),
         updated_at         = NOW()
     WHERE id = p_transaction_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -2544,7 +2582,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_investment i ON i.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     RETURN v_result;
@@ -2614,7 +2652,7 @@ SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
 DECLARE
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_existing RECORD;
     v_loan_currency VARCHAR;
@@ -2626,13 +2664,16 @@ DECLARE
     v_result JSON;
     v_balance_changed BOOLEAN := FALSE;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
 
-    v_is_admin := public.check_admin_permissions();
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     -- === STEP 2: Fetch existing transaction ===
     SELECT t.*, b.loan_account_id, b.disbursement_account_id
@@ -2640,7 +2681,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_borrow b ON b.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -2681,7 +2722,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_loan_currency
         FROM accounts
         WHERE id = p_loan_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_loan_currency IS NULL THEN
             RAISE EXCEPTION 'New loan account not found or access denied';
@@ -2690,7 +2731,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_loan_currency
         FROM accounts
         WHERE id = v_existing.loan_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_loan_currency IS NULL THEN
             RAISE EXCEPTION 'Loan account not found or access denied';
@@ -2702,7 +2743,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_disbursement_currency
         FROM accounts
         WHERE id = p_disbursement_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_disbursement_currency IS NULL THEN
             RAISE EXCEPTION 'New disbursement account not found or access denied';
@@ -2711,7 +2752,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_disbursement_currency
         FROM accounts
         WHERE id = v_existing.disbursement_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_disbursement_currency IS NULL THEN
             RAISE EXCEPTION 'Disbursement account not found or access denied';
@@ -2760,7 +2801,7 @@ BEGIN
         notes              = COALESCE(p_notes, v_existing.notes),
         updated_at         = NOW()
     WHERE id = p_transaction_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -2799,7 +2840,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_borrow b ON b.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     RETURN v_result;
@@ -2878,7 +2919,7 @@ SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
 DECLARE
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_existing RECORD;
     v_funding_currency VARCHAR;
@@ -2890,13 +2931,16 @@ DECLARE
     v_result JSON;
     v_balance_changed BOOLEAN := FALSE;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
 
-    v_is_admin := public.check_admin_permissions();
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     -- === STEP 2: Fetch existing transaction ===
     SELECT t.*, l.funding_account_id, l.receivable_account_id
@@ -2904,7 +2948,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_lend l ON l.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -2949,7 +2993,7 @@ BEGIN
         SELECT 1
         FROM counterparties
         WHERE id = p_counterparty_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL
     ) THEN
         RAISE EXCEPTION 'Counterparty not found, deleted, or not accessible';
@@ -2972,7 +3016,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_funding_currency
         FROM accounts
         WHERE id = p_funding_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
 
         IF v_funding_currency IS NULL THEN
@@ -2982,7 +3026,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_funding_currency
         FROM accounts
         WHERE id = v_existing.funding_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
 
         IF v_funding_currency IS NULL THEN
@@ -2995,7 +3039,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_receivable_currency
         FROM accounts
         WHERE id = p_receivable_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
 
         IF v_receivable_currency IS NULL THEN
@@ -3005,7 +3049,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_receivable_currency
         FROM accounts
         WHERE id = v_existing.receivable_account_id
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
 
         IF v_receivable_currency IS NULL THEN
@@ -3052,7 +3096,7 @@ BEGIN
         notes              = COALESCE(p_notes, v_existing.notes),
         updated_at         = NOW()
     WHERE id = p_transaction_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -3095,7 +3139,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_lend l ON l.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     RETURN v_result;
@@ -3167,7 +3211,7 @@ SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
 DECLARE
-    v_user_id UUID;
+    v_profile_id UUID;
     v_is_admin BOOLEAN;
     v_existing RECORD;
     v_from_currency VARCHAR;
@@ -3179,13 +3223,16 @@ DECLARE
     v_result JSON;
     v_balance_changed BOOLEAN := FALSE;
 BEGIN
-    -- === STEP 1: Validate user ===
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
 
-    v_is_admin := public.check_admin_permissions();
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
 
     -- === STEP 2: Fetch existing transaction and validate access ===
     SELECT t.*, tr.from_account, tr.to_account
@@ -3193,7 +3240,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_transfer tr ON tr.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -3254,7 +3301,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_from_currency
         FROM accounts
         WHERE id = p_from_account
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_from_currency IS NULL THEN
             RAISE EXCEPTION 'New From account not found or access denied';
@@ -3263,7 +3310,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_from_currency
         FROM accounts
         WHERE id = v_existing.from_account
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_from_currency IS NULL THEN
             RAISE EXCEPTION 'From account not found or access denied';
@@ -3275,7 +3322,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_to_currency
         FROM accounts
         WHERE id = p_to_account
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_to_currency IS NULL THEN
             RAISE EXCEPTION 'New To account not found or access denied';
@@ -3284,7 +3331,7 @@ BEGIN
         SELECT UPPER(currency) INTO v_to_currency
         FROM accounts
         WHERE id = v_existing.to_account
-          AND (user_id = v_user_id OR v_is_admin)
+          AND (profile_id = v_profile_id OR v_is_admin)
           AND deleted_at IS NULL;
         IF v_to_currency IS NULL THEN
             RAISE EXCEPTION 'To account not found or access denied';
@@ -3330,7 +3377,7 @@ BEGIN
         notes              = COALESCE(p_notes, v_existing.notes),
         updated_at         = NOW()
     WHERE id = p_transaction_id
-      AND (user_id = v_user_id OR v_is_admin)
+      AND (profile_id = v_profile_id OR v_is_admin)
       AND deleted_at IS NULL;
 
     IF NOT FOUND THEN
@@ -3370,7 +3417,7 @@ BEGIN
     FROM transactions t
     JOIN transactions_transfer tr ON tr.transaction_id = t.id
     WHERE t.id = p_transaction_id
-      AND (t.user_id = v_user_id OR v_is_admin)
+      AND (t.profile_id = v_profile_id OR v_is_admin)
       AND t.deleted_at IS NULL;
 
     RETURN v_result;
@@ -3498,7 +3545,7 @@ $$;
 --       * transaction_template_id
 --       * frequency, interval, start_date, end_date
 --       * next_occurrence
---       * user_id and action_by for audit tracking
+--       * profile_id and updated_by for audit tracking
 --       * created_at and updated_at timestamps
 --   - Returns the UUID of the newly created recurring entry
 --
@@ -3530,20 +3577,28 @@ SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
 DECLARE
+    v_profile_id UUID;
     v_recurring_id UUID;
-    v_user_id UUID := auth.uid();
+    v_updated_by TEXT;
 BEGIN
-    -- Validate user context
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'No authenticated user found';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    -- Get current user context
+    v_updated_by := util.build_actor_internal('user', auth.uid());
 
     -- Validate transaction ownership and non-deletion
     IF NOT EXISTS (
         SELECT 1
         FROM transactions t
         WHERE t.id = p_transaction_id
-          AND t.user_id = v_user_id
+          AND t.profile_id = v_profile_id
           AND t.deleted_at IS NULL
     ) THEN
         RAISE EXCEPTION 'Transaction % not found, deleted, or not owned by user', p_transaction_id;
@@ -3564,8 +3619,8 @@ BEGIN
         start_date,
         end_date,
         next_occurrence,
-        user_id,
-        action_by,
+        profile_id,
+        updated_by,
         created_at,
         updated_at
     )
@@ -3576,8 +3631,8 @@ BEGIN
         p_start_date,
         p_end_date,
         p_start_date,
-        v_user_id,
-        v_user_id,
+        v_profile_id,
+        v_updated_by,
         now(),
         now()
     )
@@ -3630,16 +3685,27 @@ SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
-    v_is_admin BOOLEAN := public.check_admin_permissions();
+    v_profile_id UUID;
+    v_is_admin BOOLEAN;
     v_result JSON;
 BEGIN
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    v_is_admin := public.check_admin_permissions_internal();
+
     -- === STEP 1: Validate recurring transaction ownership/admin ===
     PERFORM 1
     FROM transactions_recurring r
     JOIN transactions t ON t.id = r.transaction_template_id
     WHERE r.transaction_template_id = p_transaction_id
-    AND (r.user_id = v_user_id OR v_is_admin)
+    AND (r.profile_id = v_profile_id OR v_is_admin)
     AND t.deleted_at IS NULL
     AND r.deleted_at IS NULL;
 
@@ -3656,7 +3722,7 @@ BEGIN
         end_date   = COALESCE(p_end_date, r.end_date),
         updated_at = NOW()
     WHERE r.transaction_template_id = p_transaction_id
-      AND (r.user_id = v_user_id OR v_is_admin)
+      AND (r.profile_id = v_profile_id OR v_is_admin)
       AND r.deleted_at IS NULL
     RETURNING row_to_json(r) INTO v_result;
 
@@ -3710,16 +3776,27 @@ SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
-    v_is_admin BOOLEAN := public.check_admin_permissions();
+    v_profile_id UUID;
+    v_is_admin BOOLEAN;
     v_result JSON;
 BEGIN
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+    
+    v_is_admin := public.check_admin_permissions_internal();
+    
     -- === STEP 1: Validate recurring transaction ownership/admin ===
     PERFORM 1
     FROM transactions_recurring r
     JOIN transactions t ON t.id = r.transaction_template_id
     WHERE r.transaction_template_id = p_transaction_id
-    AND (r.user_id = v_user_id OR v_is_admin)
+    AND (r.profile_id = v_profile_id OR v_is_admin)
     AND t.deleted_at IS NULL
     AND r.deleted_at IS NULL;
 
@@ -3733,7 +3810,7 @@ BEGIN
         deleted_at = NOW(),
         updated_at = NOW()
     WHERE r.transaction_template_id = p_transaction_id
-    AND (r.user_id = v_user_id OR v_is_admin)
+    AND (r.profile_id = v_profile_id OR v_is_admin)
     AND r.deleted_at IS NULL
     RETURNING row_to_json(r) INTO v_result;
 
@@ -3853,7 +3930,7 @@ $$;
 -- =========================================
 CREATE OR REPLACE FUNCTION public.validate_transaction_ownership(
     p_transaction_id UUID,
-    p_user_id UUID DEFAULT NULL
+    p_profile_id UUID
 )
 RETURNS BOOLEAN
 LANGUAGE plpgsql
@@ -3862,15 +3939,12 @@ SET search_path = pg_catalog, public
 STABLE
 AS $$
 DECLARE
-    v_user_id UUID;
     v_exists BOOLEAN;
 BEGIN
-    v_user_id := COALESCE(p_user_id, auth.uid());
-
     SELECT EXISTS(
         SELECT 1 FROM transactions t
         WHERE t.id = p_transaction_id
-          AND t.user_id = v_user_id
+          AND t.profile_id = p_profile_id
           AND t.deleted_at IS NULL
     ) INTO v_exists;
 
@@ -3904,7 +3978,7 @@ $$;
 -- Notes:
 --   - SECURITY DEFINER ensures this function executes with elevated privileges, allowing
 --     admin overrides while still enforcing ownership rules.
---   - Uses public.check_admin_permissions() to determine if the current user is an admin.
+--   - Uses public.check_admin_permissions_internal() to determine if the current user is an admin.
 --   - Designed for safe deletion with explicit ownership/admin checks and clear feedback.
 -- =========================================
 CREATE OR REPLACE FUNCTION public.soft_delete_transaction(p_transaction_id UUID)
@@ -3914,11 +3988,22 @@ SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
+    v_profile_id UUID;
     v_deleted_at TIMESTAMP;
     v_updated BOOLEAN;
-    v_is_admin BOOLEAN := public.check_admin_permissions();
+    v_is_admin BOOLEAN;
 BEGIN
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+    
+    v_is_admin := public.check_admin_permissions_internal();
+
     -- Check if transaction exists and its deleted_at
     SELECT deleted_at
     INTO v_deleted_at
@@ -3936,9 +4021,9 @@ BEGIN
     END IF;
 
     -- Validate ownership OR admin rights
-    IF NOT v_is_admin AND NOT public.validate_transaction_ownership(p_transaction_id, v_user_id) THEN
+    IF NOT v_is_admin AND NOT public.validate_transaction_ownership(p_transaction_id, v_profile_id) THEN
         RAISE EXCEPTION 'Permission denied: user (%s) is not authorized to delete transaction (%s).',
-            v_user_id, p_transaction_id
+            v_profile_id, p_transaction_id
             USING ERRCODE = '42501';
     END IF;
 
@@ -3980,7 +4065,7 @@ $$;
 --   - Retrieves the current user's ID from session context (auth.uid()).
 --   - Verifies the user is authenticated.
 --   - Checks if the current user has administrative privileges via
---     public.check_admin_permissions().
+--     public.check_admin_permissions_internal().
 --   - Confirms that the specified transaction exists and has been soft deleted
 --     (deleted_at IS NOT NULL).
 --   - Enables a session-level hard delete bypass flag (app.hard_delete = 'on').
@@ -4023,7 +4108,7 @@ BEGIN
     END IF;
 
     -- 2. Check admin privileges
-    is_admin := public.check_admin_permissions();
+    is_admin := public.check_admin_permissions_internal();
     IF NOT is_admin THEN
         RAISE EXCEPTION 'Permission denied: only admins can hard delete';
     END IF;
@@ -4124,7 +4209,7 @@ $$;
 -- Notes:
 --   - SECURITY DEFINER allows the function to run with elevated privileges
 --     while still respecting row level security filtering through
---     the user_id match.
+--     the profile_id match.
 --   - Designed to comply fully with RLS policies by returning only the
 --     current user's non deleted transactions.
 -- =========================================
@@ -4148,7 +4233,18 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
+DECLARE
+    v_profile_id UUID;
 BEGIN
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+    
     RETURN QUERY
     SELECT 
         t.id AS transaction_id,
@@ -4165,7 +4261,7 @@ BEGIN
         t.is_recurring,
         t.created_at
     FROM transactions t
-    WHERE t.user_id = auth.uid()
+    WHERE t.profile_id = v_profile_id
       AND t.deleted_at IS NULL
       AND t.is_recent = TRUE
     ORDER BY t.transaction_date DESC, t.created_at DESC
@@ -4204,7 +4300,7 @@ $$;
 
 -- Notes:
 --   - SECURITY DEFINER allows execution with elevated privileges while still
---     enforcing row level security through user_id matching.
+--     enforcing row level security through profile_id matching.
 --   - Designed to work safely with RLS by returning only the current user's
 --     non deleted data.
 --   - Useful for user dashboards and transaction history pages that require
@@ -4236,7 +4332,18 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
+DECLARE
+    v_profile_id UUID;
 BEGIN
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+    
     RETURN QUERY
     SELECT
         t.id AS transaction_id,
@@ -4253,7 +4360,7 @@ BEGIN
         t.is_recurring,
         t.created_at
     FROM transactions t
-    WHERE t.user_id = auth.uid()
+    WHERE t.profile_id = v_profile_id
       AND t.deleted_at IS NULL
       AND (p_transaction_type IS NULL OR t.type = p_transaction_type)
       AND (p_start_date IS NULL OR t.transaction_date >= p_start_date)
@@ -4593,12 +4700,17 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
+    v_profile_id UUID;
     result JSONB := '[]'::jsonb;
 BEGIN
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'Unauthenticated request';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
 
     SELECT jsonb_agg(data ORDER BY data->>'next_occurrence')
     INTO result
@@ -4615,7 +4727,7 @@ BEGIN
             'updated_at', tr.updated_at
         ) AS data
         FROM transactions_recurring tr
-        WHERE tr.user_id = v_user_id
+        WHERE tr.profile_id = v_profile_id
           AND tr.deleted_at IS NULL
           AND (p_start_date IS NULL OR tr.start_date >= p_start_date)
           AND (p_end_date IS NULL OR tr.end_date <= p_end_date)
@@ -4673,12 +4785,17 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
+    v_profile_id UUID;
     result JSONB := '[]'::jsonb;
 BEGIN
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'Unauthenticated request';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
 
     SELECT jsonb_agg(
                jsonb_build_object(
@@ -4694,7 +4811,7 @@ BEGIN
             COUNT(*) FILTER (WHERE is_recurring = TRUE) AS recurring_count,
             COUNT(*) FILTER (WHERE is_recurring = FALSE) AS non_recurring_count
         FROM transactions t
-        WHERE t.user_id = v_user_id
+        WHERE t.profile_id = v_profile_id
           AND t.deleted_at IS NULL
           AND (p_start_date IS NULL OR t.transaction_date >= p_start_date)
           AND (p_end_date IS NULL OR t.transaction_date <= p_end_date)
@@ -4756,13 +4873,17 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
+    v_profile_id UUID;
     result JSONB := '[]'::jsonb;
 BEGIN
-    -- Validate authenticated user
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'Unauthenticated request';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
 
     -- Aggregate income by source and account
     SELECT jsonb_agg(
@@ -4796,7 +4917,7 @@ BEGIN
         JOIN transactions t ON t.id = ti.transaction_id
         JOIN income_sources isrc ON isrc.id = ti.source_id
         JOIN accounts acc ON acc.id = ti.account_id
-        WHERE t.user_id = v_user_id
+        WHERE t.profile_id = v_profile_id
           AND t.deleted_at IS NULL
           AND ti.deleted_at IS NULL
           AND isrc.deleted_at IS NULL
@@ -4862,13 +4983,17 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
+    v_profile_id UUID;
     result JSONB := '[]'::jsonb;
 BEGIN
-    -- Validate authenticated user
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'Unauthenticated request';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
 
     -- Aggregate expense by category and account
     SELECT jsonb_agg(
@@ -4902,7 +5027,7 @@ BEGIN
         JOIN transactions t ON t.id = te.transaction_id
         JOIN expense_subcategories esc ON esc.id = te.category_id
         JOIN accounts acc ON acc.id = te.account_id
-        WHERE t.user_id = v_user_id
+        WHERE t.profile_id = v_profile_id
           AND t.deleted_at IS NULL
           AND te.deleted_at IS NULL
           AND esc.deleted_at IS NULL
@@ -4966,13 +5091,17 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
+    v_profile_id UUID;
     result JSONB := '[]'::jsonb;
 BEGIN
-    -- Validate authenticated user
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'Unauthenticated request';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
 
     -- Aggregate investment by investment account
     SELECT jsonb_agg(
@@ -5001,7 +5130,7 @@ BEGIN
         FROM transactions_investment ti
         JOIN transactions t ON t.id = ti.transaction_id
         JOIN accounts inv_acc ON inv_acc.id = ti.investment_account_id
-        WHERE t.user_id = v_user_id
+        WHERE t.profile_id = v_profile_id
           AND t.deleted_at IS NULL
           AND ti.deleted_at IS NULL
           AND inv_acc.deleted_at IS NULL
@@ -5064,13 +5193,17 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
+    v_profile_id UUID;
     result JSONB := '[]'::jsonb;
 BEGIN
-    -- Validate authenticated user
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'Unauthenticated request';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
 
     -- Aggregate borrow by loan account
     SELECT jsonb_agg(
@@ -5099,7 +5232,7 @@ BEGIN
         FROM transactions_borrow tb
         JOIN transactions t ON t.id = tb.transaction_id
         JOIN accounts loan_acc ON loan_acc.id = tb.loan_account_id
-        WHERE t.user_id = v_user_id
+        WHERE t.profile_id = v_profile_id
           AND t.deleted_at IS NULL
           AND tb.deleted_at IS NULL
           AND loan_acc.deleted_at IS NULL
@@ -5162,13 +5295,17 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
+    v_profile_id UUID;
     result JSONB := '[]'::jsonb;
 BEGIN
-    -- Validate authenticated user
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'Unauthenticated request';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
 
     -- Aggregate lend transactions by receivable account
     SELECT jsonb_agg(
@@ -5197,7 +5334,7 @@ BEGIN
         FROM transactions_lend tl
         JOIN transactions t ON t.id = tl.transaction_id
         JOIN accounts rec_acc ON rec_acc.id = tl.receivable_account_id
-        WHERE t.user_id = v_user_id
+        WHERE t.profile_id = v_profile_id
           AND t.deleted_at IS NULL
           AND tl.deleted_at IS NULL
           AND rec_acc.deleted_at IS NULL
@@ -5260,13 +5397,17 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
+    v_profile_id UUID;
     result JSONB := '[]'::jsonb;
 BEGIN
-    -- Validate authenticated user
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'Unauthenticated request';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
 
     -- Aggregate adjustment transactions by account
     SELECT jsonb_agg(
@@ -5295,7 +5436,7 @@ BEGIN
         FROM transactions_adjustment ta
         JOIN transactions t ON t.id = ta.transaction_id
         JOIN accounts acc ON acc.id = ta.account_id
-        WHERE t.user_id = v_user_id
+        WHERE t.profile_id = v_profile_id
           AND t.deleted_at IS NULL
           AND ta.deleted_at IS NULL
           AND acc.deleted_at IS NULL
@@ -5364,13 +5505,17 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
+    v_profile_id UUID := auth.uid();
     result JSONB := '[]'::jsonb;
 BEGIN
-    -- Validate authenticated user
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'Unauthenticated request';
-    END IF;
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
 
     -- Aggregate transfer transactions by from and to accounts
     SELECT jsonb_agg(
@@ -5416,7 +5561,7 @@ BEGIN
         JOIN transactions t ON t.id = tt.transaction_id
         JOIN accounts from_acc ON from_acc.id = tt.from_account
         JOIN accounts to_acc ON to_acc.id = tt.to_account
-        WHERE t.user_id = v_user_id
+        WHERE t.profile_id = v_profile_id
           AND t.deleted_at IS NULL
           AND tt.deleted_at IS NULL
           AND from_acc.deleted_at IS NULL

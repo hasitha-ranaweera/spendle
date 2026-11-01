@@ -678,208 +678,6 @@ END;
 $$;
 
 -- =========================================
--- 10. Function: admin_initialize_user_defaults_internal
--- =========================================
--- Purpose:
---   Allows an administrator to initialize default data for any user.
---   Ensures the target user's profile exists, checks whether defaults were
---   already inserted, and triggers default data creation only once.
---
--- Parameters:
---   p_user_id UUID - The ID of the user whose defaults should be initialized
---
--- Returns:
---   JSONB - Object containing:
---     - profile_id: the target user's ID
---     - defaults_inserted: true if defaults were inserted during this call
---
--- Notes:
---   - Uses auth.uid() to identify the calling administrator
---   - Enforces Row-Level Security during execution
---   - Requires admin privileges via check_admin_permissions_internal
---   - Locks the target user's profile row using FOR UPDATE to prevent race conditions
---   - Delegates all default data creation to initialize_defaults_for_user_internal
---   - Safe for repeated calls; defaults are only inserted once per user
--- =========================================
-CREATE OR REPLACE FUNCTION finance.admin_initialize_user_defaults_internal(
-    p_user_id UUID
-)
-RETURNS BOOLEAN
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog, finance, core, util
-VOLATILE
-AS $$
-DECLARE
-    v_user_profile_id UUID;
-    defaults_flag BOOLEAN;
-    is_soft_deleted BOOLEAN := FALSE;
-BEGIN
-    -- Enable RLS for this function
-    PERFORM set_config('row_security', 'on', true);
-
-    -- Authorize admin privileges
-    IF NOT util.check_admin_permissions_internal() THEN
-        RAISE EXCEPTION
-            'Not authorized'
-            USING ERRCODE = '42501'; -- insufficient_privilege
-    END IF;
-
-    -- Lock profile row
-    SELECT defaults_inserted, deleted_at IS NOT NULL
-    INTO defaults_flag, is_soft_deleted
-    FROM core.profiles
-    WHERE user_id = p_user_id
-    FOR UPDATE;
-
-    -- Soft-deleted profile is a semantic failure
-    IF FOUND AND is_soft_deleted THEN
-        RAISE EXCEPTION
-            'Profile is soft-deleted'
-            USING ERRCODE = '23514'; -- check_violation
-    END IF;
-
-    -- Create profile if missing
-    IF NOT FOUND THEN
-        INSERT INTO core.profiles(user_id, defaults_inserted)
-        VALUES (p_user_id, FALSE);
-        defaults_flag := FALSE;
-    END IF;
-
-    -- Insert defaults if needed
-    IF NOT defaults_flag THEN
-        SELECT id INTO v_user_profile_id
-        FROM core.profiles
-        WHERE user_id = p_user_id
-          AND deleted_at IS NULL
-        LIMIT 1;
-        PERFORM finance.initialize_defaults_for_user_internal(v_user_profile_id);
-        RETURN TRUE;  -- inserted now
-    END IF;
-
-    -- Defaults already existed
-    RETURN FALSE;
-END;
-$$;
-
--- =========================================
--- 11. Function: admin_initialize_user_defaults
--- =========================================
--- Purpose:
---   Wrapper function to initialize default data for a specified user,
---   intended for administrative use via RPC.
---
--- Behavior:
---   - Calls the internal function `admin_initialize_user_defaults_internal(p_user_id)` which:
---       * Authenticates the calling session via `auth.uid()`
---       * Verifies the caller has administrative privileges
---       * Ensures a profile row exists for the target user
---       * Inserts default data for the target user if not already inserted
---       * Returns a JSONB object summarizing the operation
---
--- Parameters:
---   p_user_id UUID
---     - The user ID for which default data should be initialized
---
--- Returns:
---   JSONB - containing:
---       * `profile_id`: UUID of the target user
---       * `defaults_inserted`: BOOLEAN indicating whether defaults were inserted during this call
---
--- Notes:
---   - SECURITY DEFINER ensures RLS policies are evaluated using the owner’s identity
---   - All authentication and authorization logic is enforced in the SECURITY DEFINER
---     internal function
---   - VOLATILE since the function may create or modify user-scoped data
---   - Intended for controlled administrative access via Supabase RPC endpoints
--- =========================================
-CREATE OR REPLACE FUNCTION public.admin_initialize_user_defaults(
-    p_user_id UUID
-)
-RETURNS JSONB
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog, finance
-VOLATILE
-AS $$
-DECLARE
-    v_user_id UUID := auth.uid();
-    v_inserted BOOLEAN;
-BEGIN
-    -- Validate input
-    IF p_user_id IS NULL THEN
-        RETURN jsonb_build_object(
-            'success', FALSE,
-            'code', 'MISSING_USER_ID',
-            'message', 'User id is required',
-            'data', NULL
-        );
-    END IF;
-
-    IF v_user_id IS NULL THEN
-        RETURN jsonb_build_object(
-            'success', false,
-            'code', 'NOT_AUTHENTICATED',
-            'message', 'User is not authenticated',
-            'data', NULL
-        );
-    END IF;
-
-    -- Call internal function
-    v_inserted := finance.admin_initialize_user_defaults_internal(p_user_id);
-
-    -- Return consistent success JSON
-    RETURN jsonb_build_object(
-        'success', TRUE,
-        'code', 'OK',
-        'message', 'Defaults initialized successfully',
-        'data', jsonb_build_object('defaults_inserted', v_inserted)
-    );
-
-EXCEPTION
-    WHEN invalid_authorization_specification THEN
-        RETURN jsonb_build_object(
-            'success', FALSE,
-            'code', 'NOT_AUTHENTICATED',
-            'message', 'You must be logged in to perform this action',
-            'data', NULL
-        );
-
-    WHEN insufficient_privilege THEN
-        RETURN jsonb_build_object(
-            'success', FALSE,
-            'code', 'NOT_AUTHORIZED',
-            'message', 'You do not have permission to initialize defaults for this user',
-            'data', NULL
-        );
-
-    WHEN check_violation THEN
-        RETURN jsonb_build_object(
-            'success', FALSE,
-            'code', 'PROFILE_SOFT_DELETED',
-            'message', 'Cannot initialize defaults: profile is soft-deleted',
-            'data', NULL
-        );
-
-    WHEN invalid_text_representation THEN
-        RETURN jsonb_build_object(
-            'success', FALSE,
-            'code', 'INVALID_AUTH_CONTEXT',
-            'message', 'Invalid authentication context (expected UUID)',
-            'data', NULL
-        );
-
-    WHEN OTHERS THEN
-        RETURN jsonb_build_object(
-            'success', FALSE,
-            'code', 'INTERNAL_ERROR',
-            'message', 'Failed to initialize defaults for user',
-            'data', NULL
-        );
-END;
-$$;
-
--- =========================================
 -- 12. Function: hard_delete_record_internal
 -- =========================================
 -- Purpose:
@@ -921,200 +719,419 @@ SET search_path = pg_catalog, finance, core
 VOLATILE
 AS $$
 DECLARE
-    v_rows_deleted INTEGER;
-    v_acc_type finance.account_type;
-    v_sql_query TEXT;
-    v_deleted_at TIMESTAMP;
-    v_primary_key_col TEXT;
-    v_schema_name TEXT;
-    v_table_name TEXT;
-    v_pk_value UUID;
+    v_rows_deleted     INTEGER;
+    v_acc_type         finance.account_type;
+    v_sql_query        TEXT;
+    v_deleted_at       TIMESTAMP;
+    v_primary_key_col  TEXT;
+    v_schema_name      TEXT;
+    v_table_name       TEXT;
+    v_pk_value         UUID;
+    v_account_ids      UUID[];
 BEGIN
     -- Split the input table name into schema and table
     v_schema_name := split_part(p_table_name, '.', 1);
-    v_table_name := split_part(p_table_name, '.', 2);
+    v_table_name  := split_part(p_table_name, '.', 2);
 
     -- Validate table name (allow-list)
     IF p_table_name NOT IN (
-        'finance.accounts', 'finance.transactions', 'finance.expense_categories', 'finance.expense_subcategories',
-        'finance.income_sources', 'finance.counterparties', 'finance.investment_assets', 'finance.transactions_recurring',
-        'finance.cash_accounts', 'finance.bank_accounts', 'finance.credit_card_accounts', 'finance.loan_accounts',
-        'finance.investment_accounts', 'finance.wallet_accounts', 'finance.receivable_accounts',
-        'finance.transactions_income', 'finance.transactions_expense', 'finance.transactions_investment',
-        'finance.transactions_borrow', 'finance.transactions_lend', 'finance.transactions_transfer', 'finance.transactions_adjustment',
-        'finance.exchange_rates'
+        'finance.transactions_recurring',
+        'finance.investment_holdings',
+        'finance.transactions',
+        'finance.expense_subcategories',
+        'finance.expense_categories',
+        'finance.income_sources',
+        'finance.investment_assets',
+        'finance.exchange_rates',
+        'finance.counterparties',
+        'finance.accounts'
     ) THEN
-        RAISE EXCEPTION
-            'Invalid table name'
-            USING ERRCODE = '42601'; -- syntax_error (semantic misuse)
+        RAISE EXCEPTION 'Invalid table name' USING ERRCODE = '42601'; -- syntax_error (semantic misuse)
     END IF;
 
-    -- Resolve primary key column
+    -- Resolve primary key column name
     v_primary_key_col := util.resolve_primary_key_column_internal(v_schema_name, v_table_name);
 
+    -- Lock main row
     v_sql_query := format(
         'SELECT %I, deleted_at FROM %I.%I WHERE %I = $1 FOR UPDATE',
-        v_primary_key_col,  -- primary key column
-        v_schema_name,      -- schema
-        v_table_name,       -- table
-        v_primary_key_col   -- PK filter
+        v_primary_key_col, v_schema_name, v_table_name, v_primary_key_col
     );
-
     EXECUTE v_sql_query INTO v_pk_value, v_deleted_at USING p_record_id;
 
     -- Check if row exists
     IF v_pk_value IS NULL THEN
-        RAISE EXCEPTION 'Record does not exist'
-        USING ERRCODE = '02000';
+        RAISE EXCEPTION 'Record does not exist' USING ERRCODE = '02000';
     END IF;
 
-    -- Now v_deleted_at can be used to check if soft-deleted
+    -- Ensure row is soft-deleted
     IF v_deleted_at IS NULL THEN
-        RAISE EXCEPTION 'Cannot hard-delete a row that is not soft-deleted'
-        USING ERRCODE = '55000';
+        RAISE EXCEPTION 'Cannot hard-delete a row that is not soft-deleted' USING ERRCODE = '55000';
     END IF;
 
-    -- Account-specific cascading deletes
-    -- If deleting an account, first delete specialized account table + transaction details
+    -- ===================== Account Cascade =====================
     IF p_table_name = 'finance.accounts' THEN
-        SELECT type
-        INTO v_acc_type
-        FROM finance.accounts
-        WHERE id = p_record_id
-        FOR UPDATE;
+        SELECT type INTO v_acc_type FROM finance.accounts WHERE id = p_record_id FOR UPDATE;
 
         IF NOT FOUND THEN
-            RAISE EXCEPTION
-            'Account does not exist'
-            USING ERRCODE = '02000'; -- no_data_found
+            RAISE EXCEPTION 'Account does not exist' USING ERRCODE = '02000'; -- no_data_found
         END IF;
 
         CASE v_acc_type
-            WHEN 'cash'        THEN DELETE FROM finance.cash_accounts        WHERE account_id = p_record_id;
-            WHEN 'bank'        THEN DELETE FROM finance.bank_accounts        WHERE account_id = p_record_id;
-            WHEN 'credit_card' THEN DELETE FROM finance.credit_card_accounts WHERE account_id = p_record_id;
-            WHEN 'loan'        THEN DELETE FROM finance.loan_accounts        WHERE account_id = p_record_id;
-            WHEN 'investment'  THEN DELETE FROM finance.investment_accounts  WHERE account_id = p_record_id;
-            WHEN 'wallet'      THEN DELETE FROM finance.wallet_accounts      WHERE account_id = p_record_id;
-            WHEN 'receivable'  THEN DELETE FROM finance.receivable_accounts  WHERE account_id = p_record_id;
+            WHEN 'cash' THEN
+                PERFORM 1 FROM finance.cash_accounts WHERE account_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+                DELETE FROM finance.cash_accounts WHERE account_id = p_record_id AND deleted_at IS NOT NULL;
+
+            WHEN 'bank' THEN
+                PERFORM 1 FROM finance.bank_accounts WHERE account_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+                DELETE FROM finance.bank_accounts WHERE account_id = p_record_id AND deleted_at IS NOT NULL;
+
+            WHEN 'credit_card' THEN
+                PERFORM 1 FROM finance.credit_card_accounts WHERE account_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+                DELETE FROM finance.credit_card_accounts WHERE account_id = p_record_id AND deleted_at IS NOT NULL;
+
+            WHEN 'loan' THEN
+                PERFORM 1 FROM finance.loan_accounts WHERE account_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+                DELETE FROM finance.loan_accounts WHERE account_id = p_record_id AND deleted_at IS NOT NULL;
+
+            WHEN 'investment' THEN
+                -- Lock child tables BEFORE delete
+                PERFORM 1 FROM finance.investment_holdings  WHERE investment_account_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+                PERFORM 1 FROM finance.investment_accounts  WHERE account_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+                DELETE FROM finance.investment_holdings  WHERE investment_account_id = p_record_id AND deleted_at IS NOT NULL;
+                DELETE FROM finance.investment_accounts  WHERE account_id = p_record_id AND deleted_at IS NOT NULL;
+
+            WHEN 'wallet' THEN
+                PERFORM 1 FROM finance.wallet_accounts WHERE account_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+                DELETE FROM finance.wallet_accounts WHERE account_id = p_record_id AND deleted_at IS NOT NULL;
+
+            WHEN 'receivable' THEN
+                PERFORM 1 FROM finance.receivable_accounts WHERE account_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+                DELETE FROM finance.receivable_accounts WHERE account_id = p_record_id AND deleted_at IS NOT NULL;
         END CASE;
 
-        -- Delete recurring transactions linked to these transactions
-        DELETE FROM finance.transactions_recurring
+        -- Lock recurring transactions
+        PERFORM 1
+        FROM finance.transactions_recurring
         WHERE transaction_template_id IN (
             SELECT id FROM finance.transactions WHERE id IN (
-                SELECT transaction_id FROM finance.transactions_income     WHERE account_id = p_record_id
+                SELECT transaction_id FROM finance.transactions_income     WHERE account_id = p_record_id AND deleted_at IS NOT NULL
                 UNION
-                SELECT transaction_id FROM finance.transactions_expense    WHERE account_id = p_record_id
+                SELECT transaction_id FROM finance.transactions_expense    WHERE account_id = p_record_id AND deleted_at IS NOT NULL
                 UNION
-                SELECT transaction_id FROM finance.transactions_investment WHERE funding_account_id = p_record_id OR investment_account_id = p_record_id
+                SELECT transaction_id FROM finance.transactions_investment WHERE (funding_account_id = p_record_id OR investment_account_id = p_record_id) AND deleted_at IS NOT NULL
                 UNION
-                SELECT transaction_id FROM finance.transactions_borrow     WHERE loan_account_id = p_record_id OR disbursement_account_id = p_record_id
+                SELECT transaction_id FROM finance.transactions_borrow     WHERE (loan_account_id = p_record_id OR disbursement_account_id = p_record_id) AND deleted_at IS NOT NULL
                 UNION
-                SELECT transaction_id FROM finance.transactions_lend       WHERE funding_account_id = p_record_id OR receivable_account_id = p_record_id
+                SELECT transaction_id FROM finance.transactions_lend       WHERE (funding_account_id = p_record_id OR receivable_account_id = p_record_id) AND deleted_at IS NOT NULL
                 UNION
-                SELECT transaction_id FROM finance.transactions_transfer   WHERE from_account = p_record_id OR to_account = p_record_id
+                SELECT transaction_id FROM finance.transactions_transfer   WHERE (from_account = p_record_id OR to_account = p_record_id) AND deleted_at IS NOT NULL
                 UNION
-                SELECT transaction_id FROM finance.transactions_adjustment WHERE account_id = p_record_id
+                SELECT transaction_id FROM finance.transactions_adjustment WHERE account_id = p_record_id AND deleted_at IS NOT NULL
             )
-        );
+        ) FOR UPDATE;
 
+        -- Lock child transaction detail tables
+        PERFORM 1 FROM finance.transactions_income      WHERE account_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.transactions_expense     WHERE account_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.transactions_investment  WHERE (funding_account_id = p_record_id OR investment_account_id = p_record_id) AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.transactions_borrow      WHERE (loan_account_id = p_record_id OR disbursement_account_id = p_record_id) AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.transactions_lend        WHERE (funding_account_id = p_record_id OR receivable_account_id = p_record_id) AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.transactions_transfer    WHERE (from_account = p_record_id OR to_account = p_record_id) AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.transactions_adjustment  WHERE account_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+
+        -- Use a CTE to delete transactions in the correct order
+        WITH affected_transactions AS (
+            SELECT transaction_id FROM finance.transactions_income     WHERE account_id = p_record_id AND deleted_at IS NOT NULL
+            UNION
+            SELECT transaction_id FROM finance.transactions_expense    WHERE account_id = p_record_id AND deleted_at IS NOT NULL
+            UNION
+            SELECT transaction_id FROM finance.transactions_investment WHERE (funding_account_id = p_record_id OR investment_account_id = p_record_id) AND deleted_at IS NOT NULL
+            UNION
+            SELECT transaction_id FROM finance.transactions_borrow     WHERE (loan_account_id = p_record_id OR disbursement_account_id = p_record_id) AND deleted_at IS NOT NULL
+            UNION
+            SELECT transaction_id FROM finance.transactions_lend       WHERE (funding_account_id = p_record_id OR receivable_account_id = p_record_id) AND deleted_at IS NOT NULL
+            UNION
+            SELECT transaction_id FROM finance.transactions_transfer   WHERE (from_account = p_record_id OR to_account = p_record_id) AND deleted_at IS NOT NULL
+            UNION
+            SELECT transaction_id FROM finance.transactions_adjustment WHERE account_id = p_record_id AND deleted_at IS NOT NULL
+        )
+        -- Delete recurring transactions linked to these transactions
+        DELETE FROM finance.transactions_recurring WHERE transaction_template_id IN (SELECT transaction_id FROM affected_transactions);
         -- Delete transaction details referencing this account
-        DELETE FROM finance.transactions_income      WHERE account_id = p_record_id;
-        DELETE FROM finance.transactions_expense     WHERE account_id = p_record_id;
-        DELETE FROM finance.transactions_investment  WHERE funding_account_id = p_record_id OR investment_account_id = p_record_id;
-        DELETE FROM finance.transactions_borrow      WHERE loan_account_id = p_record_id OR disbursement_account_id = p_record_id;
-        DELETE FROM finance.transactions_lend        WHERE funding_account_id = p_record_id OR receivable_account_id = p_record_id;
-        DELETE FROM finance.transactions_adjustment  WHERE account_id = p_record_id;
-        DELETE FROM finance.transactions_transfer    WHERE from_account = p_record_id OR to_account = p_record_id;
+        DELETE FROM finance.transactions_income      WHERE transaction_id IN (SELECT transaction_id FROM affected_transactions);
+        DELETE FROM finance.transactions_expense     WHERE transaction_id IN (SELECT transaction_id FROM affected_transactions);
+        DELETE FROM finance.transactions_investment  WHERE transaction_id IN (SELECT transaction_id FROM affected_transactions);
+        DELETE FROM finance.transactions_borrow      WHERE transaction_id IN (SELECT transaction_id FROM affected_transactions);
+        DELETE FROM finance.transactions_lend        WHERE transaction_id IN (SELECT transaction_id FROM affected_transactions);
+        DELETE FROM finance.transactions_transfer    WHERE transaction_id IN (SELECT transaction_id FROM affected_transactions);
+        DELETE FROM finance.transactions_adjustment  WHERE transaction_id IN (SELECT transaction_id FROM affected_transactions);
+        -- Delete the transactions
+        DELETE FROM finance.transactions WHERE id IN (SELECT transaction_id FROM affected_transactions);
     END IF;
 
-    -- Transaction-specific cascading deletes
+    -- ===================== Standalone Transaction Cascade =====================
     IF p_table_name = 'finance.transactions' THEN
-        -- Raise error if transaction does not exist
-        PERFORM 1 FROM finance.transactions WHERE id = p_record_id FOR UPDATE;
+        -- Lock the transaction itself
+        PERFORM 1 FROM finance.transactions WHERE id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
         IF NOT FOUND THEN
-            RAISE EXCEPTION
-            'Transaction does not exist'
-            USING ERRCODE = '02000';
+            RAISE EXCEPTION 'Transaction does not exist' USING ERRCODE = '02000'; -- no_data_found
         END IF;
 
+        -- Lock and delete recurring transactions referencing this transaction
+        PERFORM 1 FROM finance.transactions_recurring WHERE transaction_template_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
         -- Delete recurring transactions linked to this transaction
-        DELETE FROM finance.transactions_recurring
-        WHERE transaction_template_id = p_record_id;
+        DELETE FROM finance.transactions_recurring WHERE transaction_template_id = p_record_id AND deleted_at IS NOT NULL;
 
-        DELETE FROM finance.transactions_income      WHERE transaction_id = p_record_id;
-        DELETE FROM finance.transactions_expense     WHERE transaction_id = p_record_id;
-        DELETE FROM finance.transactions_investment  WHERE transaction_id = p_record_id;
-        DELETE FROM finance.transactions_borrow      WHERE transaction_id = p_record_id;
-        DELETE FROM finance.transactions_lend        WHERE transaction_id = p_record_id;
-        DELETE FROM finance.transactions_transfer    WHERE transaction_id = p_record_id;
-        DELETE FROM finance.transactions_adjustment  WHERE transaction_id = p_record_id;
+        -- Lock child transaction detail rows
+        PERFORM 1 FROM finance.transactions_income      WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.transactions_expense     WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.transactions_investment  WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.transactions_borrow      WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.transactions_lend        WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.transactions_transfer    WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.transactions_adjustment  WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+
+        -- Delete child transaction details
+        DELETE FROM finance.transactions_income      WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL;
+        DELETE FROM finance.transactions_expense     WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL;
+        DELETE FROM finance.transactions_investment  WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL;
+        DELETE FROM finance.transactions_borrow      WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL;
+        DELETE FROM finance.transactions_lend        WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL;
+        DELETE FROM finance.transactions_transfer    WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL;
+        DELETE FROM finance.transactions_adjustment  WHERE transaction_id = p_record_id AND deleted_at IS NOT NULL;
     END IF;
 
-    -- Expense category cascade
+    -- ===================== Expense Categories Cascade =====================
     IF p_table_name = 'finance.expense_categories' THEN
-        PERFORM 1 FROM finance.expense_categories WHERE id = p_record_id FOR UPDATE;
+        -- Lock category and subcategories
+        PERFORM 1 FROM finance.expense_categories WHERE id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
         IF NOT FOUND THEN
-            RAISE EXCEPTION
-            'Expense category does not exist'
-            USING ERRCODE = '02000';
+            RAISE EXCEPTION 'Expense category does not exist' USING ERRCODE = '02000';
         END IF;
+        -- Lock subcategories
+        PERFORM 1 FROM finance.expense_subcategories  WHERE category_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        -- Lock related transactions_expense
+        PERFORM 1 FROM finance.transactions_expense
+            WHERE category_id IN (SELECT id FROM finance.expense_subcategories WHERE category_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL FOR UPDATE;
+        -- Lock related transactions
+        PERFORM 1 FROM finance.transactions
+            WHERE id IN (SELECT transaction_id FROM finance.transactions_expense
+            WHERE category_id IN (SELECT id FROM finance.expense_subcategories WHERE category_id = p_record_id AND deleted_at IS NOT NULL) AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL FOR UPDATE;
+        -- Lock related recurring transactions
+        PERFORM 1 FROM finance.transactions_recurring
+            WHERE transaction_template_id IN (SELECT transaction_id FROM finance.transactions_expense WHERE category_id IN (SELECT id FROM finance.expense_subcategories WHERE category_id = p_record_id AND deleted_at IS NOT NULL) AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL FOR UPDATE;
 
-        DELETE FROM finance.expense_subcategories WHERE category_id = p_record_id;
+        -- Delete recurring transactions
+        DELETE FROM finance.transactions_recurring
+            WHERE transaction_template_id IN (SELECT transaction_id FROM finance.transactions_expense
+            WHERE category_id IN (SELECT id FROM finance.expense_subcategories WHERE category_id = p_record_id AND deleted_at IS NOT NULL) AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL;
+        -- Delete transactions_expense
+        DELETE FROM finance.transactions_expense
+            WHERE category_id IN (SELECT id FROM finance.expense_subcategories WHERE category_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL;
+        -- Delete transactions
+        DELETE FROM finance.transactions
+            WHERE id IN (SELECT transaction_id FROM finance.transactions_expense
+            WHERE category_id IN (SELECT id FROM finance.expense_subcategories WHERE category_id = p_record_id AND deleted_at IS NOT NULL) AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL;
+        -- Delete subcategories
+        DELETE FROM finance.expense_subcategories WHERE category_id = p_record_id AND deleted_at IS NOT NULL;
     END IF;
 
-    -- Counterparty cascade
-    IF p_table_name = 'finance.counterparties' THEN
-        PERFORM 1 FROM finance.counterparties WHERE id = p_record_id FOR UPDATE;
-        IF NOT FOUND THEN
-            RAISE EXCEPTION
-            'Counterparty does not exist'
-            USING ERRCODE = '02000';
-        END IF;
-
-        DELETE FROM finance.loan_accounts        WHERE counterparty_id = p_record_id;
-        DELETE FROM finance.receivable_accounts  WHERE counterparty_id = p_record_id;
-    END IF;
-
-    -- Income source cascade
+    -- ===================== Income Sources Cascade =====================
     IF p_table_name = 'finance.income_sources' THEN
-        PERFORM 1 FROM finance.income_sources WHERE id = p_record_id FOR UPDATE;
+        -- Lock income source
+        PERFORM 1 FROM finance.income_sources WHERE id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
         IF NOT FOUND THEN
-            RAISE EXCEPTION
-            'Income source does not exist'
-            USING ERRCODE = '02000';
+            RAISE EXCEPTION 'Income source does not exist' USING ERRCODE = '02000';
         END IF;
 
-        DELETE FROM finance.transactions_income WHERE source_id = p_record_id;
+        -- Lock related transactions_income
+        PERFORM 1 FROM finance.transactions_income
+            WHERE source_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        -- Lock related base transactions
+        PERFORM 1 FROM finance.transactions
+            WHERE id IN (SELECT transaction_id FROM finance.transactions_income WHERE source_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL FOR UPDATE;
+        -- Lock related recurring transactions
+        PERFORM 1 FROM finance.transactions_recurring
+            WHERE transaction_template_id IN (SELECT transaction_id FROM finance.transactions_income
+            WHERE source_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL FOR UPDATE;
+        
+        -- Delete recurring transactions
+        DELETE FROM finance.transactions_recurring
+            WHERE transaction_template_id IN (SELECT transaction_id FROM finance.transactions_income
+            WHERE source_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL;
+        -- Delete transactions_income
+        DELETE FROM finance.transactions_income
+            WHERE source_id = p_record_id AND deleted_at IS NOT NULL;
+        -- Delete base transactions
+        DELETE FROM finance.transactions
+            WHERE id IN (SELECT transaction_id FROM finance.transactions_income WHERE source_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL;
     END IF;
 
-    -- Investment asset cascade
+    -- ===================== Investment Assets Cascade =====================
     IF p_table_name = 'finance.investment_assets' THEN
-        PERFORM 1 FROM finance.investment_assets WHERE id = p_record_id FOR UPDATE;
+        -- Lock the asset
+        PERFORM 1 FROM finance.investment_assets WHERE id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
         IF NOT FOUND THEN
-            RAISE EXCEPTION
-            'Investment asset does not exist'
-            USING ERRCODE = '02000';
+            RAISE EXCEPTION 'Investment asset does not exist' USING ERRCODE = '02000';
         END IF;
 
-        DELETE FROM finance.transactions_investment WHERE asset_id = p_record_id;
+        -- Lock related transactions_investment
+        PERFORM 1 FROM finance.transactions_investment
+            WHERE asset_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        -- Lock related base transactions
+        PERFORM 1 FROM finance.transactions
+            WHERE id IN (SELECT transaction_id FROM finance.transactions_investment WHERE asset_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL FOR UPDATE;
+        -- Lock related recurring transactions
+        PERFORM 1 FROM finance.transactions_recurring
+            WHERE transaction_template_id IN (SELECT transaction_id FROM finance.transactions_investment WHERE asset_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL FOR UPDATE;
+        -- Lock investment holdings
+        PERFORM 1 FROM finance.investment_holdings
+            WHERE asset_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+
+        -- Delete recurring transactions
+        DELETE FROM finance.transactions_recurring
+            WHERE transaction_template_id IN (SELECT transaction_id FROM finance.transactions_investment WHERE asset_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL;
+        -- Delete investment transactions
+        DELETE FROM finance.transactions_investment
+            WHERE asset_id = p_record_id AND deleted_at IS NOT NULL;
+        -- Delete base transactions
+        DELETE FROM finance.transactions
+            WHERE id IN (SELECT transaction_id FROM finance.transactions_investment WHERE asset_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL;
+        -- Delete investment holdings
+        DELETE FROM finance.investment_holdings
+            WHERE asset_id = p_record_id AND deleted_at IS NOT NULL;
     END IF;
 
-    -- Finally, hard-delete main row
+    -- ===================== Counterparties Cascade =====================
+    IF p_table_name = 'finance.counterparties' THEN
+        -- Lock the counterparty
+        PERFORM 1 FROM finance.counterparties WHERE id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Counterparty does not exist' USING ERRCODE = '02000';
+        END IF;
+
+        -- Lock related transactions_borrow
+        PERFORM 1 FROM finance.transactions_borrow
+            WHERE loan_account_id IN (SELECT account_id FROM finance.loan_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL FOR UPDATE;
+        -- Lock related transactions_lend
+        PERFORM 1 FROM finance.transactions_lend
+            WHERE receivable_account_id IN (SELECT account_id FROM finance.receivable_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL FOR UPDATE;
+        -- Lock base transactions
+        PERFORM 1 FROM finance.transactions
+            WHERE id IN (
+                SELECT transaction_id FROM finance.transactions_borrow
+                WHERE loan_account_id IN (SELECT account_id FROM finance.loan_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL)
+                AND deleted_at IS NOT NULL
+                UNION
+                SELECT transaction_id FROM finance.transactions_lend
+                WHERE receivable_account_id IN (SELECT account_id FROM finance.receivable_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL)
+                AND deleted_at IS NOT NULL
+            )
+            AND deleted_at IS NOT NULL FOR UPDATE;
+        -- Lock recurring transactions
+        PERFORM 1 FROM finance.transactions_recurring
+            WHERE transaction_template_id IN (
+                SELECT id FROM finance.transactions
+                WHERE id IN (
+                    SELECT transaction_id FROM finance.transactions_borrow
+                    WHERE loan_account_id IN (SELECT account_id FROM finance.loan_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL)
+                    AND deleted_at IS NOT NULL
+                    UNION
+                    SELECT transaction_id FROM finance.transactions_lend
+                    WHERE receivable_account_id IN (SELECT account_id FROM finance.receivable_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL)
+                    AND deleted_at IS NOT NULL
+                )
+                AND deleted_at IS NOT NULL
+            )
+            AND deleted_at IS NOT NULL FOR UPDATE;
+
+        -- Capture related account IDs
+        SELECT array_agg(account_id) INTO v_account_ids
+        FROM (
+            SELECT account_id FROM finance.loan_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL
+            UNION
+            SELECT account_id FROM finance.receivable_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL
+        ) s;
+        -- Lock related accounts
+        IF v_account_ids IS NOT NULL THEN
+            PERFORM 1 FROM finance.accounts WHERE id = ANY (v_account_ids) AND deleted_at IS NOT NULL FOR UPDATE;
+        END IF;
+        -- Lock specialization tables
+        PERFORM 1 FROM finance.loan_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+        PERFORM 1 FROM finance.receivable_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL FOR UPDATE;
+
+        -- Delete recurring transactions
+        DELETE FROM finance.transactions_recurring
+            WHERE transaction_template_id IN (
+                SELECT id FROM finance.transactions
+                WHERE id IN (
+                    SELECT transaction_id FROM finance.transactions_borrow
+                    WHERE loan_account_id IN (SELECT account_id FROM finance.loan_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL)
+                    AND deleted_at IS NOT NULL
+                    UNION
+                    SELECT transaction_id FROM finance.transactions_lend
+                    WHERE receivable_account_id IN (SELECT account_id FROM finance.receivable_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL)
+                    AND deleted_at IS NOT NULL
+                )
+                AND deleted_at IS NOT NULL
+            )
+            AND deleted_at IS NOT NULL;
+        
+        -- Delete transaction borrow rows
+        DELETE FROM finance.transactions_borrow
+            WHERE loan_account_id IN (SELECT account_id FROM finance.loan_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL;
+        -- Delete transaction lend rows
+        DELETE FROM finance.transactions_lend
+            WHERE receivable_account_id IN (SELECT account_id FROM finance.receivable_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL)
+            AND deleted_at IS NOT NULL;
+        -- Delete base transactions
+        DELETE FROM finance.transactions
+            WHERE id IN (
+                SELECT transaction_id FROM finance.transactions_borrow
+                WHERE loan_account_id IN (SELECT account_id FROM finance.loan_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL)
+                AND deleted_at IS NOT NULL
+                UNION
+                SELECT transaction_id FROM finance.transactions_lend
+                WHERE receivable_account_id IN (SELECT account_id FROM finance.receivable_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL)
+                AND deleted_at IS NOT NULL
+            )
+            AND deleted_at IS NOT NULL;
+        -- Delete specialization rows
+        DELETE FROM finance.loan_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL;
+        DELETE FROM finance.receivable_accounts WHERE counterparty_id = p_record_id AND deleted_at IS NOT NULL;
+
+        -- Delete base accounts
+        IF v_account_ids IS NOT NULL THEN
+            DELETE FROM finance.accounts WHERE id = ANY (v_account_ids) AND deleted_at IS NOT NULL;
+        END IF;
+    END IF;
+
+    -- ===================== Final hard-delete of main row =====================
     v_sql_query := format(
         'DELETE FROM %I.%I WHERE %I = $1 AND deleted_at IS NOT NULL',
-        v_schema_name,  -- schema
-        v_table_name,  -- table
-        v_primary_key_col
+        v_schema_name, v_table_name, v_primary_key_col
     );
-
     EXECUTE v_sql_query USING p_record_id;
 
-    -- Check if any rows were affected
     GET DIAGNOSTICS v_rows_deleted = ROW_COUNT;
-
-    -- Return result
     RETURN v_rows_deleted > 0;
 END;
 $$;
@@ -1667,7 +1684,6 @@ $$;
 -- Grant Permissions
 -- ================================
 GRANT EXECUTE ON FUNCTION public.initialize_my_defaults() TO authenticated;
-GRANT EXECUTE ON FUNCTION public.admin_initialize_user_defaults(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_hard_delete_record(TEXT, UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.soft_delete_my_profile(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_soft_delete_user_profile(UUID) TO authenticated;

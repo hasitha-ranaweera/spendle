@@ -15,7 +15,7 @@ CREATE POLICY select_own_profiles ON core.profiles
     FOR SELECT
     USING (
         id = util.current_active_profile_id_internal()
-    );
+        );
 
 -- INSERT: user may create exactly their own profile
 CREATE POLICY insert_own_profiles ON core.profiles
@@ -30,14 +30,74 @@ CREATE POLICY update_own_profiles ON core.profiles
     USING (
         id = util.current_active_profile_id_internal()
         AND deleted_at IS NULL
-    )
+        )
     WITH CHECK (
         id = util.current_active_profile_id_internal()
-        AND deleted_at IS NULL
     );
 
 -- DELETE: admin-only hard delete after soft delete
-CREATE POLICY delete_profiles_combined ON core.profiles
+CREATE POLICY delete_profiles ON core.profiles
+    FOR DELETE
+    USING (
+        deleted_at IS NOT NULL
+        AND util.check_admin_permissions_internal()
+    );
+
+-- =========================================
+-- COUNTERPARTIES
+-- =========================================
+ALTER TABLE finance.counterparties ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY select_own_counterparties ON finance.counterparties
+    FOR SELECT USING (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL);
+CREATE POLICY insert_own_counterparties ON finance.counterparties
+    FOR INSERT WITH CHECK (profile_id = util.current_active_profile_id_internal());
+CREATE POLICY update_own_counterparties ON finance.counterparties
+    FOR UPDATE USING (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL)
+    WITH CHECK (profile_id = util.current_active_profile_id_internal());
+CREATE POLICY delete_counterparties_combined ON finance.counterparties
+    FOR DELETE USING (
+        deleted_at IS NOT NULL
+        AND util.check_admin_permissions_internal()
+    );
+
+-- =========================================
+-- INVESTMENT ASSETS
+-- =========================================
+ALTER TABLE finance.investment_assets ENABLE ROW LEVEL SECURITY;
+
+-- SELECT: user can see their own active investment assets
+CREATE POLICY select_own_investment_assets
+ON finance.investment_assets
+    FOR SELECT
+    USING (
+        profile_id = util.current_active_profile_id_internal()
+        AND deleted_at IS NULL
+    );
+
+-- INSERT: user may insert only their own investment assets
+CREATE POLICY insert_own_investment_assets
+ON finance.investment_assets
+    FOR INSERT
+    WITH CHECK (
+        profile_id = util.current_active_profile_id_internal()
+    );
+
+-- UPDATE: user may update their own active investment assets
+CREATE POLICY update_own_investment_assets
+ON finance.investment_assets
+    FOR UPDATE
+    USING (
+        profile_id = util.current_active_profile_id_internal()
+        AND deleted_at IS NULL
+    )
+    WITH CHECK (
+        profile_id = util.current_active_profile_id_internal()
+    );
+
+-- DELETE: admin-only hard delete after soft delete
+CREATE POLICY delete_investment_assets
+ON finance.investment_assets
     FOR DELETE
     USING (
         deleted_at IS NOT NULL
@@ -53,19 +113,15 @@ CREATE POLICY select_own_accounts ON finance.accounts
     FOR SELECT USING (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL);
 CREATE POLICY insert_own_accounts ON finance.accounts
     FOR INSERT WITH CHECK (profile_id = util.current_active_profile_id_internal());
-CREATE POLICY update_accounts_combined ON finance.accounts
+CREATE POLICY update_accounts ON finance.accounts
     FOR UPDATE
     USING (
-        (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL)  -- normal update
-        OR
-        (profile_id = util.current_active_profile_id_internal())  -- soft-delete update
-    )
+        profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL
+        )
     WITH CHECK (
-        (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL)  -- normal update check
-        OR
-        (profile_id = util.current_active_profile_id_internal())  -- soft-delete check
+        profile_id = util.current_active_profile_id_internal()
     );
-CREATE POLICY delete_accounts_combined ON finance.accounts
+CREATE POLICY delete_accounts ON finance.accounts
     FOR DELETE USING (
         deleted_at IS NOT NULL
         AND util.check_admin_permissions_internal()
@@ -91,11 +147,9 @@ BEGIN
         EXECUTE format('DROP POLICY IF EXISTS select_own_%1$I ON finance.%1$I;', tbl);
         EXECUTE format('DROP POLICY IF EXISTS insert_own_%1$I ON finance.%1$I;', tbl);
         EXECUTE format('DROP POLICY IF EXISTS update_own_%1$I ON finance.%1$I;', tbl);
-        EXECUTE format('DROP POLICY IF EXISTS delete_own_%1$I ON finance.%1$I;', tbl);
-        EXECUTE format('DROP POLICY IF EXISTS delete_admin_%1$I_soft ON finance.%1$I;', tbl);
-        EXECUTE format('DROP POLICY IF EXISTS delete_admin_%1$I_hard ON finance.%1$I;', tbl);
+        EXECUTE format('DROP POLICY IF EXISTS delete_%1$I ON finance.%1$I;', tbl);
 
-        -- Create SELECT policy
+        -- Create SELECT, INSERT, UPDATE, DELETE
         EXECUTE format($f$
             CREATE POLICY select_own_%1$I ON finance.%1$I
             FOR SELECT USING (
@@ -124,19 +178,27 @@ BEGIN
         -- Create UPDATE policy
         EXECUTE format($f$
             CREATE POLICY update_own_%1$I ON finance.%1$I
-            FOR UPDATE USING (
+            FOR UPDATE
+            USING (
                 EXISTS (
                     SELECT 1 FROM finance.accounts a
                     WHERE a.id = finance.%1$I.account_id
                     AND a.profile_id = util.current_active_profile_id_internal()
                     AND a.deleted_at IS NULL
                 )
+            )
+            WITH CHECK (
+                EXISTS (
+                    SELECT 1 FROM finance.accounts a
+                    WHERE a.id = finance.%1$I.account_id
+                    AND a.profile_id = util.current_active_profile_id_internal()
+                )
             );
         $f$, tbl);
 
         -- Create DELETE policy with soft-delete safeguard
         EXECUTE format($f$
-            CREATE POLICY delete_%1$I_combined ON finance.%1$I
+            CREATE POLICY delete_%1$I ON finance.%1$I
             FOR DELETE USING (
                 EXISTS (
                     SELECT 1 FROM finance.accounts a
@@ -151,6 +213,71 @@ END;
 $$;
 
 -- =========================================
+-- INVESTMENT HOLDINGS
+-- =========================================
+ALTER TABLE finance.investment_holdings ENABLE ROW LEVEL SECURITY;
+
+-- SELECT — owner can see active holdings
+CREATE POLICY select_own_investment_holdings
+ON finance.investment_holdings
+    FOR SELECT
+    USING (
+        EXISTS (
+            SELECT 1
+            FROM finance.accounts a
+            WHERE a.id = finance.investment_holdings.investment_account_id
+            AND a.profile_id = util.current_active_profile_id_internal()
+            AND a.deleted_at IS NULL
+        )
+        AND finance.investment_holdings.deleted_at IS NULL
+    );
+
+-- INSERT — owner can insert holdings into their own active investment accounts
+CREATE POLICY insert_own_investment_holdings
+ON finance.investment_holdings
+    FOR INSERT
+    WITH CHECK (
+        EXISTS (
+            SELECT 1
+            FROM finance.accounts a
+            WHERE a.id = finance.investment_holdings.investment_account_id
+            AND a.profile_id = util.current_active_profile_id_internal()
+            AND a.deleted_at IS NULL
+        )
+    );
+
+-- UPDATE — owner can update active holdings (including soft delete)
+CREATE POLICY update_own_investment_holdings
+ON finance.investment_holdings
+    FOR UPDATE
+    USING (
+        EXISTS (
+            SELECT 1
+            FROM finance.accounts a
+            WHERE a.id = finance.investment_holdings.investment_account_id
+            AND a.profile_id = util.current_active_profile_id_internal()
+            AND a.deleted_at IS NULL
+        )
+    )
+    WITH CHECK (
+        EXISTS (
+            SELECT 1
+            FROM finance.accounts a
+            WHERE a.id = finance.investment_holdings.investment_account_id
+            AND a.profile_id = util.current_active_profile_id_internal()
+        )
+    );
+
+-- DELETE — admin-only, and only after soft delete
+CREATE POLICY delete_investment_holdings_combined
+ON finance.investment_holdings
+    FOR DELETE
+    USING (
+        finance.investment_holdings.deleted_at IS NOT NULL
+        AND util.check_admin_permissions_internal()
+    );
+
+-- =========================================
 -- EXPENSE CATEGORIES & SUBCATEGORIES
 -- =========================================
 ALTER TABLE finance.expense_categories ENABLE ROW LEVEL SECURITY;
@@ -162,8 +289,8 @@ CREATE POLICY insert_own_expense_categories ON finance.expense_categories
     FOR INSERT WITH CHECK (profile_id = util.current_active_profile_id_internal());
 CREATE POLICY update_own_expense_categories ON finance.expense_categories
     FOR UPDATE USING (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL)
-    WITH CHECK (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL);
-CREATE POLICY delete_expense_categories_combined ON finance.expense_categories
+    WITH CHECK (profile_id = util.current_active_profile_id_internal());
+CREATE POLICY delete_expense_categories ON finance.expense_categories
     FOR DELETE USING (
         deleted_at IS NOT NULL
         AND util.check_admin_permissions_internal()
@@ -171,31 +298,39 @@ CREATE POLICY delete_expense_categories_combined ON finance.expense_categories
 
 CREATE POLICY select_own_expense_subcategories ON finance.expense_subcategories
     FOR SELECT USING (EXISTS (
-        SELECT 1 
-        FROM finance.expense_categories ec 
-        WHERE ec.id = finance.expense_subcategories.category_id 
-        AND ec.profile_id = util.current_active_profile_id_internal() 
+        SELECT 1
+        FROM finance.expense_categories ec
+        WHERE ec.id = finance.expense_subcategories.category_id
+        AND ec.profile_id = util.current_active_profile_id_internal()
         AND ec.deleted_at IS NULL
     ));
 CREATE POLICY insert_own_expense_subcategories ON finance.expense_subcategories
     FOR INSERT WITH CHECK (EXISTS (
-        SELECT 1 
-        FROM finance.expense_categories ec 
-        WHERE ec.id = finance.expense_subcategories.category_id 
-        AND ec.profile_id = util.current_active_profile_id_internal() 
+        SELECT 1
+        FROM finance.expense_categories ec
+        WHERE ec.id = finance.expense_subcategories.category_id
+        AND ec.profile_id = util.current_active_profile_id_internal()
         AND ec.deleted_at IS NULL
     ));
 CREATE POLICY update_own_expense_subcategories ON finance.expense_subcategories
-    FOR UPDATE USING (EXISTS (
-        SELECT 1 
-        FROM finance.expense_categories ec 
-        WHERE ec.id = finance.expense_subcategories.category_id 
-        AND ec.profile_id = util.current_active_profile_id_internal() 
+    FOR UPDATE 
+    USING (EXISTS (
+        SELECT 1
+        FROM finance.expense_categories ec
+        WHERE ec.id = finance.expense_subcategories.category_id
+        AND ec.profile_id = util.current_active_profile_id_internal()
         AND ec.deleted_at IS NULL
+    ))
+    WITH CHECK (EXISTS (
+        SELECT 1
+        FROM finance.expense_categories ec
+        WHERE ec.id = finance.expense_subcategories.category_id
+        AND ec.profile_id = util.current_active_profile_id_internal()
     ));
+
 CREATE POLICY delete_expense_subcategories_combined ON finance.expense_subcategories
     FOR DELETE USING (EXISTS (
-        SELECT 1 
+        SELECT 1
         FROM finance.expense_categories ec
         WHERE ec.id = finance.expense_subcategories.category_id
         AND ec.deleted_at IS NOT NULL
@@ -213,7 +348,7 @@ CREATE POLICY insert_own_income_sources ON finance.income_sources
     FOR INSERT WITH CHECK (profile_id = util.current_active_profile_id_internal());
 CREATE POLICY update_own_income_sources ON finance.income_sources
     FOR UPDATE USING (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL)
-    WITH CHECK (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL);
+    WITH CHECK (profile_id = util.current_active_profile_id_internal());
 CREATE POLICY delete_income_sources_combined ON finance.income_sources
     FOR DELETE USING (
         deleted_at IS NOT NULL
@@ -221,101 +356,34 @@ CREATE POLICY delete_income_sources_combined ON finance.income_sources
     );
 
 -- =========================================
--- COUNTERPARTIES
--- =========================================
-ALTER TABLE finance.counterparties ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY select_own_counterparties ON finance.counterparties
-    FOR SELECT USING (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL);
-CREATE POLICY insert_own_counterparties ON finance.counterparties
-    FOR INSERT WITH CHECK (profile_id = util.current_active_profile_id_internal());
-CREATE POLICY update_own_counterparties ON finance.counterparties
-    FOR UPDATE USING (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL)
-    WITH CHECK (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL);
-CREATE POLICY delete_counterparties_combined ON finance.counterparties
-    FOR DELETE USING (
-        deleted_at IS NOT NULL
-        AND util.check_admin_permissions_internal()
-    );
-
--- =========================================
--- INVESTMENT ASSETS
--- =========================================
-ALTER TABLE finance.investment_assets ENABLE ROW LEVEL SECURITY;
-
--- SELECT: user can see their own active investment assets
-CREATE POLICY select_own_investment_assets
-    ON finance.investment_assets
-    FOR SELECT
-    USING (
-        profile_id = util.current_active_profile_id_internal()
-        AND deleted_at IS NULL
-    );
-
--- INSERT: user may insert only their own investment assets
-CREATE POLICY insert_own_investment_assets
-    ON finance.investment_assets
-    FOR INSERT
-    WITH CHECK (
-        profile_id = util.current_active_profile_id_internal()
-    );
-
--- UPDATE: user may update their own active investment assets
-CREATE POLICY update_own_investment_assets
-    ON finance.investment_assets
-    FOR UPDATE
-    USING (
-        profile_id = util.current_active_profile_id_internal()
-        AND deleted_at IS NULL
-    )
-    WITH CHECK (
-        profile_id = util.current_active_profile_id_internal()
-        AND deleted_at IS NULL
-    );
-
--- DELETE: admin-only hard delete after soft delete
-CREATE POLICY delete_investment_assets_combined
-    ON finance.investment_assets
-    FOR DELETE
-    USING (
-        deleted_at IS NOT NULL
-        AND util.check_admin_permissions_internal()
-    );
-
--- =========================================
--- TRANSACTIONS
+-- TRANSACTIONS & DETAIL TABLES
 -- =========================================
 ALTER TABLE finance.transactions ENABLE ROW LEVEL SECURITY;
 
 -- SELECT
-CREATE POLICY select_transactions_combined ON finance.transactions
+CREATE POLICY select_transactions ON finance.transactions
     FOR SELECT USING (
-        (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL)
-        OR util.check_admin_permissions_internal()
+        profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL
     );
 
 -- INSERT
-CREATE POLICY insert_transactions_combined ON finance.transactions
+CREATE POLICY insert_transactions ON finance.transactions
     FOR INSERT WITH CHECK (
         profile_id = util.current_active_profile_id_internal()
-        OR util.check_admin_permissions_internal()
     );
 
--- UPDATE (normal update for active, soft-delete allowed, admin override)
-CREATE POLICY update_transactions_combined ON finance.transactions
+-- UPDATE (normal update for active)
+CREATE POLICY update_transactions ON finance.transactions
     FOR UPDATE
     USING (
-        (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL)  -- normal update
-        OR util.check_admin_permissions_internal()           -- admin override
+        profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL  -- normal update
     )
     WITH CHECK (
-        (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL)  -- normal update
-        OR (profile_id = util.current_active_profile_id_internal())                     -- soft-delete (owner can set deleted_at)
-        OR util.check_admin_permissions_internal()           -- admin override
+        profile_id = util.current_active_profile_id_internal()  -- soft-delete allowed
     );
 
 -- DELETE (only admins, only if soft-deleted)
-CREATE POLICY delete_transactions_combined ON finance.transactions
+CREATE POLICY delete_transactions ON finance.transactions
     FOR DELETE USING (
         util.check_admin_permissions_internal() AND deleted_at IS NOT NULL
     );
@@ -336,71 +404,66 @@ BEGIN
         EXECUTE format('ALTER TABLE finance.%I ENABLE ROW LEVEL SECURITY;', tbl);
 
         -- Drop old policies
-        EXECUTE format('DROP POLICY IF EXISTS select_%1$I_combined ON finance.%1$I;', tbl);
-        EXECUTE format('DROP POLICY IF EXISTS insert_%1$I_combined ON finance.%1$I;', tbl);
-        EXECUTE format('DROP POLICY IF EXISTS update_%1$I_combined ON finance.%1$I;', tbl);
-        EXECUTE format('DROP POLICY IF EXISTS delete_%1$I_combined ON finance.%1$I;', tbl);
+        EXECUTE format('DROP POLICY IF EXISTS select_%1$I ON finance.%1$I;', tbl);
+        EXECUTE format('DROP POLICY IF EXISTS insert_%1$I ON finance.%1$I;', tbl);
+        EXECUTE format('DROP POLICY IF EXISTS update_%1$I ON finance.%1$I;', tbl);
+        EXECUTE format('DROP POLICY IF EXISTS delete_%1$I ON finance.%1$I;', tbl);
 
         -- SELECT
         EXECUTE format($f$
-            CREATE POLICY select_%1$I_combined ON finance.%1$I
+            CREATE POLICY select_%1$I ON finance.%1$I
             FOR SELECT USING (
                 EXISTS (
                     SELECT 1 FROM finance.transactions t
-                    WHERE t.id = finance.%1$I.transaction_id
-                    AND t.profile_id = util.current_active_profile_id_internal()
-                    AND t.deleted_at IS NULL
-                )
-                OR util.check_admin_permissions_internal()
+                        WHERE t.id = finance.%1$I.transaction_id
+                        AND t.profile_id = util.current_active_profile_id_internal()
+                        AND t.deleted_at IS NULL
+                    )
             );
         $f$, tbl);
 
         -- INSERT
         EXECUTE format($f$
-            CREATE POLICY insert_%1$I_combined ON finance.%1$I
+            CREATE POLICY insert_%1$I ON finance.%1$I
             FOR INSERT WITH CHECK (
                 EXISTS (
                     SELECT 1 FROM finance.transactions t
-                    WHERE t.id = finance.%1$I.transaction_id
-                    AND t.profile_id = util.current_active_profile_id_internal()
-                    AND t.deleted_at IS NULL
+                        WHERE t.id = finance.%1$I.transaction_id
+                        AND t.profile_id = util.current_active_profile_id_internal()
+                        AND t.deleted_at IS NULL
                 )
-                OR util.check_admin_permissions_internal()
             );
         $f$, tbl);
 
         -- UPDATE
         EXECUTE format($f$
-            CREATE POLICY update_%1$I_combined ON finance.%1$I
+            CREATE POLICY update_%1$I ON finance.%1$I
             FOR UPDATE
             USING (
                 EXISTS (
                     SELECT 1 FROM finance.transactions t
-                    WHERE t.id = finance.%1$I.transaction_id
-                    AND t.profile_id = util.current_active_profile_id_internal()
-                    AND t.deleted_at IS NULL
+                        WHERE t.id = finance.%1$I.transaction_id
+                        AND t.profile_id = util.current_active_profile_id_internal()
+                        AND t.deleted_at IS NULL
                 )
-                OR util.check_admin_permissions_internal()
             )
             WITH CHECK (
                 EXISTS (
                     SELECT 1 FROM finance.transactions t
-                    WHERE t.id = finance.%1$I.transaction_id
-                    AND t.profile_id = util.current_active_profile_id_internal()
-                    AND t.deleted_at IS NULL
+                        WHERE t.id = finance.%1$I.transaction_id
+                        AND t.profile_id = util.current_active_profile_id_internal()
                 )
-                OR util.check_admin_permissions_internal()
             );
         $f$, tbl);
 
         -- DELETE (only admins, only if parent transaction is soft deleted)
         EXECUTE format($f$
-            CREATE POLICY delete_%1$I_combined ON finance.%1$I
+            CREATE POLICY delete_%1$I ON finance.%1$I
             FOR DELETE USING (
                 EXISTS (
                     SELECT 1 FROM finance.transactions t
-                    WHERE t.id = finance.%1$I.transaction_id
-                    AND t.deleted_at IS NOT NULL
+                        WHERE t.id = finance.%1$I.transaction_id
+                        AND t.deleted_at IS NOT NULL
                 )
                 AND util.check_admin_permissions_internal()
             );
@@ -415,34 +478,29 @@ $$;
 ALTER TABLE finance.transactions_recurring ENABLE ROW LEVEL SECURITY;
 
 -- SELECT
-CREATE POLICY select_transactions_recurring_combined ON finance.transactions_recurring
+CREATE POLICY select_transactions_recurring ON finance.transactions_recurring
     FOR SELECT USING (
-        (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL)
-        OR util.check_admin_permissions_internal()
+        profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL
     );
 
 -- INSERT
-CREATE POLICY insert_transactions_recurring_combined ON finance.transactions_recurring
+CREATE POLICY insert_transactions_recurring ON finance.transactions_recurring
     FOR INSERT WITH CHECK (
         profile_id = util.current_active_profile_id_internal()
-        OR util.check_admin_permissions_internal()
     );
 
 -- UPDATE
-CREATE POLICY update_transactions_recurring_combined ON finance.transactions_recurring
+CREATE POLICY update_transactions_recurring ON finance.transactions_recurring
     FOR UPDATE
     USING (
-        (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL) -- normal updates only
-        OR util.check_admin_permissions_internal()
+        profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL -- normal updates only
     )
     WITH CHECK (
-        (profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL) -- normal updates only
-        OR (profile_id = util.current_active_profile_id_internal())                     -- soft-delete allowed
-        OR util.check_admin_permissions_internal()
+        profile_id = util.current_active_profile_id_internal()                     -- soft-delete allowed
     );
 
 -- DELETE (only admins, only if soft-deleted)
-CREATE POLICY delete_transactions_recurring_combined ON finance.transactions_recurring
+CREATE POLICY delete_transactions_recurring ON finance.transactions_recurring
     FOR DELETE USING (
         util.check_admin_permissions_internal() AND deleted_at IS NOT NULL
     );
@@ -452,17 +510,22 @@ CREATE POLICY delete_transactions_recurring_combined ON finance.transactions_rec
 -- =========================================
 ALTER TABLE audit.audit_logs ENABLE ROW LEVEL SECURITY;
 
+-- Allow only admins to read
 CREATE POLICY select_audit_logs_admins ON audit.audit_logs
-    FOR SELECT USING (util.check_admin_permissions_internal());
+    FOR SELECT USING util.check_admin_permissions_internal();
 
+-- Allow only admins to insert
 CREATE POLICY insert_audit_logs_admins ON audit.audit_logs
-    FOR INSERT WITH CHECK (util.check_admin_permissions_internal());
+    FOR INSERT WITH CHECK util.check_admin_permissions_internal();
 
-CREATE POLICY update_audit_logs_admins ON audit.audit_logs
-    FOR UPDATE USING (util.check_admin_permissions_internal());
+-- Prevent all updates
+CREATE POLICY no_update_audit_logs ON audit.audit_logs
+    FOR UPDATE
+    USING (false);
 
+-- Allow only admins to delete
 CREATE POLICY delete_audit_logs_admins ON audit.audit_logs
-    FOR DELETE USING (util.check_admin_permissions_internal());
+    FOR DELETE USING util.check_admin_permissions_internal();
 
 -- =========================================
 -- API RATE LIMITS
@@ -471,23 +534,23 @@ ALTER TABLE api.api_rate_limits ENABLE ROW LEVEL SECURITY;
 
 -- Users can only select their own rows
 CREATE POLICY select_own_api_rate_limits ON api.api_rate_limits
-    FOR SELECT USING (profile_id = util.current_active_profile_id_internal());
+    FOR SELECT USING profile_id = util.current_active_profile_id_internal()  AND deleted_at IS NULL;
 
 -- Users can only insert rows for themselves
 CREATE POLICY insert_own_api_rate_limits ON api.api_rate_limits
-    FOR INSERT WITH CHECK (profile_id = util.current_active_profile_id_internal());
+    FOR INSERT WITH CHECK profile_id = util.current_active_profile_id_internal();
 
 -- Users can only update their own rows
 CREATE POLICY update_own_api_rate_limits ON api.api_rate_limits
-    FOR UPDATE USING (profile_id = util.current_active_profile_id_internal())
-    WITH CHECK (profile_id = util.current_active_profile_id_internal());
+    FOR UPDATE USING (profile_id = util.current_active_profile_id_internal()  AND deleted_at IS NULL)
+    WITH CHECK profile_id = util.current_active_profile_id_internal();
 
 -- Admins can only delete rows
 CREATE POLICY delete_own_api_rate_limits ON api.api_rate_limits
-    FOR DELETE USING (util.check_admin_permissions_internal());
+    FOR DELETE USING (util.check_admin_permissions_internal()  AND deleted_at IS NOT NULL);
 
 -- =========================================
--- EXCHANGE_RATES RLS
+-- EXCHANGE RATES
 -- =========================================
 ALTER TABLE finance.exchange_rates ENABLE ROW LEVEL SECURITY;
 
@@ -495,11 +558,7 @@ ALTER TABLE finance.exchange_rates ENABLE ROW LEVEL SECURITY;
 CREATE POLICY select_exchange_rates ON finance.exchange_rates
     FOR SELECT
     USING (
-        deleted_at IS NULL
-        AND (
-            profile_id = util.current_active_profile_id_internal()
-            OR util.check_admin_permissions_internal()
-        )
+        profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL
     );
 
 -- Any authenticated user can insert their own rates
@@ -507,32 +566,23 @@ CREATE POLICY insert_exchange_rates ON finance.exchange_rates
     FOR INSERT
     WITH CHECK (
         profile_id = util.current_active_profile_id_internal()
-        OR util.check_admin_permissions_internal()
     );
 
 -- Combined update + soft delete policy
-CREATE POLICY update_exchange_rates_combined ON finance.exchange_rates
+CREATE POLICY update_exchange_rates ON finance.exchange_rates
     FOR UPDATE
     USING (
-        (
-            profile_id = util.current_active_profile_id_internal()
-            AND deleted_at IS NULL
-        )
-        OR util.check_admin_permissions_internal()
+        profile_id = util.current_active_profile_id_internal() AND deleted_at IS NULL
     )
     WITH CHECK (
-        (
-            profile_id = util.current_active_profile_id_internal()
-        )
-        OR util.check_admin_permissions_internal()
+        profile_id = util.current_active_profile_id_internal()
     );
 
 -- Hard delete: only admins, and only if already soft deleted
 CREATE POLICY delete_exchange_rates ON finance.exchange_rates
     FOR DELETE
     USING (
-        util.check_admin_permissions_internal()
-        AND deleted_at IS NOT NULL
+        util.check_admin_permissions_internal() AND deleted_at IS NOT NULL
     );
 
 -- =========================================
@@ -542,25 +592,25 @@ ALTER TABLE audit.audit_table_registry ENABLE ROW LEVEL SECURITY;
 
 -- Only admins can SELECT
 CREATE POLICY select_audit_table_registry_admins
-    ON audit.audit_table_registry
+ON audit.audit_table_registry
     FOR SELECT
-    USING (util.check_admin_permissions_internal());
+    USING util.check_admin_permissions_internal();
 
 -- Only admins can INSERT
 CREATE POLICY insert_audit_table_registry_admins
-    ON audit.audit_table_registry
+ON audit.audit_table_registry
     FOR INSERT
-    WITH CHECK (util.check_admin_permissions_internal());
+    WITH CHECK util.check_admin_permissions_internal();
 
 -- Only admins can UPDATE
 CREATE POLICY update_audit_table_registry_admins
-    ON audit.audit_table_registry
+ON audit.audit_table_registry
     FOR UPDATE
-    USING (util.check_admin_permissions_internal())
-    WITH CHECK (util.check_admin_permissions_internal());
+    USING util.check_admin_permissions_internal()
+    WITH CHECK util.check_admin_permissions_internal();
 
 -- Only admins can DELETE
 CREATE POLICY delete_audit_table_registry_admins
-    ON audit.audit_table_registry
+ON audit.audit_table_registry
     FOR DELETE
-    USING (util.check_admin_permissions_internal());
+    USING (util.check_admin_permissions_internal()  AND deleted_at IS NOT NULL);

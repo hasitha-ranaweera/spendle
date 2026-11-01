@@ -356,7 +356,7 @@ CREATE TABLE finance.receivable_accounts (
 -- =========================================
 CREATE TABLE finance.investment_holdings (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  account_id UUID NOT NULL REFERENCES finance.investment_accounts(account_id),
+  investment_account_id UUID NOT NULL REFERENCES finance.investment_accounts(account_id),
   asset_id UUID NOT NULL REFERENCES finance.investment_assets(id),
   quantity DECIMAL(36,18) DEFAULT 0 NOT NULL,
   average_cost DECIMAL(36,18) DEFAULT 0 NOT NULL, -- optional: weighted average cost
@@ -600,6 +600,7 @@ INSERT INTO audit.audit_table_registry (table_schema, table_name) VALUES
   ('finance','transactions_transfer'),
   ('finance','transactions_adjustment'),
   ('finance','exchange_rates'),
+  ('finance','investment_holdings'),
   ('finance','transactions_recurring'),
   ('api','api_rate_limits')
 ON CONFLICT DO NOTHING;

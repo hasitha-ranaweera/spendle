@@ -35,10 +35,20 @@ SECURITY INVOKER  -- relies on RLS
 SET search_path = public, pg_temp
 AS $$
 DECLARE
+    v_profile_id UUID;
     v_rate_id UUID;
 BEGIN
-    INSERT INTO public.exchange_rates (user_id, from_currency, to_currency, rate, source)
-    VALUES (auth.uid(), p_from_currency, p_to_currency, p_rate, p_source)
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
+    INSERT INTO public.exchange_rates (profile_id, from_currency, to_currency, rate, source)
+    VALUES (v_profile_id, p_from_currency, p_to_currency, p_rate, p_source)
     RETURNING id INTO v_rate_id;
 
     -- audit can be handled by AFTER INSERT trigger if needed
@@ -130,9 +140,18 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-    v_user_id UUID := auth.uid();
+    v_profile_id UUID;
     v_exists BOOLEAN;
 BEGIN
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
     -- Check if the row exists and is not already soft-deleted
     SELECT EXISTS (
         SELECT 1
@@ -151,7 +170,7 @@ BEGIN
         SELECT 1
         FROM exchange_rates
         WHERE id = p_rate_id
-          AND (user_id = v_user_id OR public.check_admin_permissions())
+          AND (profile_id = v_profile_id OR public.check_admin_permissions_internal())
     ) THEN
         RAISE EXCEPTION 'Permission denied: cannot delete this exchange rate'
             USING ERRCODE = '42501';
@@ -203,7 +222,7 @@ DECLARE
     v_deleted_count INT;
 BEGIN
     -- Only admins can hard delete
-    IF NOT public.check_admin_permissions() THEN
+    IF NOT public.check_admin_permissions_internal() THEN
         RAISE EXCEPTION 'Only admins can hard delete exchange rates'
             USING ERRCODE = '42501';
     END IF;
@@ -276,8 +295,18 @@ SECURITY INVOKER
 SET search_path = public
 AS $$
 DECLARE
+    v_profile_id UUID;
     v_rates JSONB;
 BEGIN
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
     SELECT jsonb_agg(
                jsonb_build_object(
                    'id', id,
@@ -292,7 +321,7 @@ BEGIN
     INTO v_rates
     FROM public.exchange_rates
     WHERE deleted_at IS NULL
-      AND user_id = auth.uid();
+      AND profile_id = v_profile_id;
 
     -- Return empty array if no rows found
     RETURN COALESCE(v_rates, '[]'::jsonb);
@@ -320,7 +349,7 @@ $$;
 --   - Returns 1 if both currencies are identical
 --   - Considers only rows where deleted_at IS NULL
 --   - Checks that the rate belongs to the current user (auth.uid()) or that the
---     user has admin permissions (via public.check_admin_permissions())
+--     user has admin permissions (via public.check_admin_permissions_internal())
 --   - Orders rates by updated_at DESC and picks the latest one
 --   - SECURITY DEFINER ensures that the function executes with the privileges
 --     of its owner while still respecting RLS for normal users
@@ -335,8 +364,18 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
+    v_profile_id UUID;
     v_rate NUMERIC;
 BEGIN
+    -- Get current user profile ID
+    v_profile_id := util.current_active_profile_id_internal();
+
+    -- Authentication is mandatory
+    IF v_profile_id IS NULL THEN
+        RAISE EXCEPTION
+            'Not authenticated'
+            USING ERRCODE = '28000'; -- invalid_authorization_specification
+
     -- === Step 1: Ensure parameters are provided ===
     IF p_from_currency IS NULL OR trim(p_from_currency) = '' THEN
         RAISE EXCEPTION 'The source currency is required.';
@@ -363,15 +402,15 @@ BEGIN
         RETURN 1;
     END IF;
 
-    -- === Step 4: Fetch the latest exchange rate with user_id check ===
+    -- === Step 4: Fetch the latest exchange rate with profile_id check ===
     SELECT rate INTO v_rate
     FROM public.exchange_rates
     WHERE from_currency = p_from_currency
       AND to_currency = p_to_currency
       AND deleted_at IS NULL
       AND (
-          user_id = auth.uid()
-          OR public.check_admin_permissions()
+          profile_id = v_profile_id
+          OR public.check_admin_permissions_internal()
       )
     ORDER BY updated_at DESC
     LIMIT 1;

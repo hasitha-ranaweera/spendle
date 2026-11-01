@@ -140,7 +140,7 @@ $$;
 --
 -- Notes:
 --   - SECURITY DEFINER is used to allow admin-only deletion
---   - Admin privileges are verified using check_admin_permissions()
+--   - Admin privileges are verified using check_admin_permissions_internal()
 --   - Sets app.hard_delete flag ON to enable triggers or logic that
 --     depend on hard delete mode, and resets it OFF afterwards
 --   - Only soft-deleted subcategories (deleted_at IS NOT NULL) are eligible
@@ -158,7 +158,7 @@ AS $$
 DECLARE
     v_deleted_count INT;
 BEGIN
-    IF NOT public.check_admin_permissions() THEN
+    IF NOT public.check_admin_permissions_internal() THEN
         RAISE EXCEPTION 'Only admins can hard delete expense subcategories'
             USING ERRCODE = '42501';
     END IF;
